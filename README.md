@@ -1,5 +1,16 @@
 # ESP32-S3 Xiaomi / Loock BLE SecurityChip 独立开锁与 OTA 网关
 
+> **来源与署名 / Source & Attribution**
+>
+> 本仓库是原项目的完整克隆备份（保留原始提交历史），用于防止原仓库不可访问后代码丢失。
+>
+> - **克隆来源（原仓库）**：https://github.com/931122/loock_lock_esp32
+> - **原作者**：yxl（GitHub：[@931122](https://github.com/931122)，yinxianglu1993@gmail.com）
+> - **原始提交**：`2470b0fc2a251a7d148bd75f193980e609a375e7`（2026-10-06）
+> - **克隆日期**：2026-11-27
+>
+> 原仓库未声明开源许可证，项目版权归原作者所有。本仓库仅作备份保存；如原作者提出要求，将立即移除。
+
 本项目实现了在 ESP32-S3 上独立与米家/鹿客智能门锁（`loock.lock.v16` 等 Miot BLE 安全芯片门锁）完成全套 SecurityChip BLE 双向非对称认证握手并安全执行近场开锁，完全脱离手机米家 App 与云端依赖，支持 Home Assistant MQTT 自动发现接入、Web 紧凑选项卡管理与无线双分区 OTA 升级。
 
 ---
