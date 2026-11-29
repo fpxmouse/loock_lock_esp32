@@ -38,7 +38,32 @@
 
 建议：尽快轮换对应的 HA 令牌与摄像头密码；如需要保留原凭据，应将本仓库改为私有仓库，或改用不含凭据的配置重新打包。Git 历史中的敏感数据不能通过删除文件彻底清除。
 
+## 附：旧版米家 App（门锁 LTMK 提取工具）
+
+为配合主 README「方式一」提取门锁 LTMK，本仓库另外备份了**经实测可生成 `bluetooth_token_sync` 文件的旧版米家 App**。
+
+| 项目 | 内容 |
+|---|---|
+| 名称 | 米家 / Xiaomi Home（MiHome） |
+| 版本 | `11.4.603`（版本代码 `11041603`） |
+| 包名 | `com.xiaomi.smarthome` |
+| 架构 / 最低系统 | `arm64-v8a`，minAPI 24（Android 7.0+） |
+| 大小 / SHA256 | 212 MB / `8d5f694162db6a278dd45533663e138669e613561de742a9ae6e1c20c99d399f` |
+| 原始来源 | [APKMirror 下载页](https://www.apkmirror.com/apk/beijing-xiaomi-mobile-software-co-ltd/mihome/xiaomi-home-11-4-603-release/) |
+| 获取方式 | **不在本目录 / Git 仓库内**：单文件 212 MB 超过 GitHub 100 MiB 限制，以 Release Asset 分发 → [Release 页](https://github.com/fpxmouse/loock_lock_esp32/releases/tag/apps-mihome-11.4.603) ｜ [APK 直链](https://github.com/fpxmouse/loock_lock_esp32/releases/download/apps-mihome-11.4.603/com.xiaomi.smarthome_11.4.603-11041603_minAPI24.arm64-v8a._apkmirror.apk) |
+
+### 用途
+1. 在已 Root 的安卓手机（或 Android 模拟器）安装此版本并登录米家账号。
+2. 进入门锁插件、执行一次开锁操作，使密钥落盘到缓存。
+3. 读取 `/data/data/com.xiaomi.smarthome/files/mmkv/bluetooth_token_sync`，搜索门锁 MAC，其后紧随的 64 位 Hex 即 32 字节明文 LTMK。
+4. 将该 LTMK 以 `encrypt_type=0` 填入 ESP32 Web 后台「门锁」页即可。
+
+### 注意事项
+- 这是第三方厂商的官方 APK，本仓库仅作备份留存，版权归北京小米移动软件有限公司所有，不声明任何授权。
+- 建议在主用的米家 App 之外单独安装/或先卸载新版再装旧版，避免冲突；仅提取密钥使用，勿用于日常控制。
+- 从 Release 下载后请先核对 SHA256 再安装，避免拿到被篡改的包。
+
 ## 归属与范围
 
-- 安装包由用户于 2026-11-27 提供，原样备份，未做修改。
-- 本目录与本仓库主项目（ESP32-S3 门锁 / BLE SecurityChip 网关）**没有代码关联**，仅作为二进制文件托管。
+- 安装包由用户于 2026-11-27 提供，原样备份，未做修改；旧版米家 App 于 2026-11-29 追加。
+- 本目录与本仓库主项目（ESP32-S3 门锁 / BLE SecurityChip 网关）**没有代码关联**，仅作为二进制文件托管（旧版米家 App 通过 Release 分发，不在本目录）。

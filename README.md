@@ -59,12 +59,26 @@
 
 #### 方式一：从 Android 手机米家 App 本地数据提取（最精准）
 在已 Root 的安卓手机或电脑安卓模拟器中，打开米家 App 并进入门锁插件开过一次锁后，密钥已缓存在本地：
-- **查看 MMKV 缓存**：
+
+> ⚠️ **版本要求（重要）**：**必须使用旧版米家 App v11.4.603**。新版米家已不再生成 `bluetooth_token_sync` 文件。本仓库提供经实测可用的旧版安装包，见下方「旧版米家 App 备份」。
+> 提取到的是 **32 字节（64 位 Hex）明文 LTMK**，可直接以 `encrypt_type=0` 配置网关。
+
+- **查看 MMKV 缓存（已验证有效）**：
   文件路径：`/data/data/com.xiaomi.smarthome/files/mmkv/bluetooth_token_sync`
   在文件中搜索你的门锁 MAC（如 `04:CD:15:AA:BB:CC`），紧随其后的 64 位 Hex 字符串即为该锁的 Key。
-- **查看 SharedPreferences 缓存**：
+  - 文件格式：`[4B 数据长度][4B CRC32] + N 条定长 104B 记录`；每条记录为 `MAC + 分隔符 + MAC + "A@" + 64位Hex密钥`。可用任意十六进制编辑器或 `grep -a` 查找 MAC。
+  - 配套 `.crc` 文件首 4 字节为数据区的 CRC32（小端），可校验完整性。
+- **查看 SharedPreferences 缓存（新版米家，多数情况为空）**：
   文件路径：`/data/data/com.xiaomi.smarthome/shared_prefs/ble_device_prop_cache.*.xml`
-  搜索门锁 MAC，在对应的 JSON 节点中即可看到 `key` 或 `encryptedLtmk` 字段。
+  搜索门锁 MAC，在对应的 JSON 节点中即可看到 `key` 或 `encryptedLtmk` 字段。注意：新版米家门锁记录中这些字段常为空，仅 `encryptedToken` 有值（非 LTMK），此时请改用上面的旧版 App 方法。
+
+#### 旧版米家 App 备份（v11.4.603）
+- **下载**：[GitHub Release 页面](https://github.com/fpxmouse/loock_lock_esp32/releases/tag/apps-mihome-11.4.603) ｜ [APK 直链](https://github.com/fpxmouse/loock_lock_esp32/releases/download/apps-mihome-11.4.603/com.xiaomi.smarthome_11.4.603-11041603_minAPI24.arm64-v8a._apkmirror.apk)
+- **包名**：`com.xiaomi.smarthome`，版本 `11.4.603` (11041603)，`arm64-v8a`，最低 Android 7.0 (API 24)
+- **SHA256**：`8d5f694162db6a278dd45533663e138669e613561de742a9ae6e1c20c99d399f`
+- **来源**：[APKMirror 原始下载页](https://www.apkmirror.com/apk/beijing-xiaomi-mobile-software-co-ltd/mihome/xiaomi-home-11-4-603-release/)
+- **为何用 Release 而非仓库目录**：APK 为 212 MB，超过 GitHub 普通仓库单文件 100 MiB 的硬性限制，故以 Release Asset 分发，保持仓库本体轻量。
+- 因文件较大（212 MB）未纳入 Git 仓库；本仓库仅保存下载引用与校验值，便于后续复现。
 
 #### 方式二：使用云端工具提取（开源工具）
 使用开源 Python 工具 [Xiaomi Cloud Tokens Extractor](https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor)：
