@@ -10,12 +10,12 @@
 
 | 文件 | 大小 | SHA256 |
 |---|---:|---|
-| `bootloader.bin` | 20,976 B | `bfc77c1be26f9c7f857484905277a761035cabc444089659a159837a69d17a89` |
+| `bootloader.bin` | 20,976 B | `dca5a120da03bac5ae24ce388a3929dce0265897d315206f6a0a955926f5515f` |
 | `partition-table.bin` | 3,072 B | `c7d595c07cf39d98f070c86debb819a239c9e45c291b62a926402e78b4f0659a` |
 | `ota_data_initial.bin` | 8,192 B | `7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f` |
-| `esp32_securitychip.bin` | 1,257,072 B | `65f55982cc0cb442cb729539f512cd6600478414e6c07a14372aa5421ec270e3` |
+| `esp32_securitychip.bin` | 1,257,392 B | `8a80a0cb516efeebe71210a828ee8503f1f6e321e28562d45e785b4e9c616d07` |
 
-编译来源：GitHub Actions Run `46373665904`，源码 commit `2928548` + `038ee890`（格式修复），IDF v5.4。此为**可配置持久化锁定策略版**。
+编译来源：GitHub Actions Run `46376394536`，源码 commit `039a1940`（含严格长期禁用逻辑 + 表单修复），IDF v5.4。此为**可配置持久化锁定策略版**。
 
 ## 烧录
 
@@ -67,4 +67,4 @@ HA 原生 Lock 实体已改为**只读状态** `binary_sensor`（点它不再开
 
 **上一版（PIN 基础版 `f2038465`）**：已实机烧录并端到端验证——连回 `foxwifi`（IP `10.10.50.156`）、Web HTTP 200、裸 `/unlock` 与错误 PIN 返回 403、回读逐字节一致。
 
-**本版（持久化锁定策略版 `65f55982`）**：GitHub Actions 编译成功；字节级检查无真实 MAC/LTMK，新增 NVS 键 `pin_fail_cnt` / `pin_ban_until`、`/config/pin_policy` 端点与策略文案均已编入。**尚未烧录到设备**，等待用户确认。
+**本版（持久化锁定策略版 `8a80a0cb`，2026-11-30 已烧录）**：回读 SHA256 与本地逐字节一致；重启后 Web HTTP 200，策略页正确显示默认值 5 / 60 / 10 / 3（已修复初版表单多余 `<` 的问题）；`POST /config/pin_policy` 保存成功，页面值回显正确；无 PIN 的 `/unlock` 返回 403。字节级检查无真实 MAC/LTMK。长期禁用的严格拒绝逻辑已编入代码，未做实机触发（触发后按设计无法提前解除）。
