@@ -725,7 +725,7 @@ static esp_err_t index_get_handler(httpd_req_t *req)
     httpd_resp_send_chunk(req, policy_val, strlen(policy_val));
 
     const char *p_sec_3 =
-        "<'></div>"
+        "'></div>"
         "<div class='form-grp'><label>短锁定时长（秒）</label>"
         "<input id='cfg_lock_sec' type='number' min='10' max='604800' value='";
     httpd_resp_send_chunk(req, p_sec_3, strlen(p_sec_3));
@@ -734,7 +734,7 @@ static esp_err_t index_get_handler(httpd_req_t *req)
     httpd_resp_send_chunk(req, policy_val, strlen(policy_val));
 
     const char *p_sec_4 =
-        "<'></div>"
+        "'></div>"
         "<div class='form-grp'><label>长期禁用：连续错误次数（0=关闭）</label>"
         "<input id='cfg_ban_fail_n' type='number' min='0' max='100' value='";
     httpd_resp_send_chunk(req, p_sec_4, strlen(p_sec_4));
@@ -743,7 +743,7 @@ static esp_err_t index_get_handler(httpd_req_t *req)
     httpd_resp_send_chunk(req, policy_val, strlen(policy_val));
 
     const char *p_sec_5 =
-        "<'></div>"
+        "'></div>"
         "<div class='form-grp'><label>长期禁用天数</label>"
         "<input id='cfg_ban_days' type='number' min='1' max='365' value='";
     httpd_resp_send_chunk(req, p_sec_5, strlen(p_sec_5));
