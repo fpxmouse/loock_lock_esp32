@@ -128,6 +128,7 @@ python3 token_extractor.py
 - 内含：`bootloader.bin`、`partition-table.bin`、`ota_data_initial.bin`、`esp32_securitychip.bin`
 - 已检查：**不含任何真实门锁 MAC / LTMK**，仅含源码占位默认值；密钥在烧录后自行通过 Web 后台填写
 - 烧录：见 [`bin/README.md`](bin/README.md) 的 esptool 命令（一条 `write_flash` 即可）
+- **首次配网**：固件内置 SoftAP 强制门户——未配置 Wi-Fi 时上电自动开热点 `LockBridge-XXXX`（密码 `12345678`），浏览器打开 `http://192.168.4.1/` 即可一次配置 Wi-Fi + 门锁 MAC + LTMK，重启后自动连家里网。详见 [`bin/README.md`](bin/README.md)。
 
 ---
 
