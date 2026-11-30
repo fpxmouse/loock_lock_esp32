@@ -16,10 +16,10 @@
 
 | 文件 | 大小 | 说明 | SHA256 |
 |---|---:|---|---|
-| `bootloader.bin` | 20,976 B | 引导程序 | `077ce7601f0c53e7e8dfd8070ebe6ea6a430be8d4ebd51477d37e00593e6a43d` |
+| `bootloader.bin` | 20,976 B | 引导程序 | `04c05f0fd4929e7495b1eee304978ed4a738cf0bf020646eef4b8456856e2878` |
 | `partition-table.bin` | 3,072 B | 分区表（2×3MB OTA） | `c7d595c07cf39d98f070c86debb819a239c9e45c291b62a926402e78b4f0659a` |
 | `ota_data_initial.bin` | 8,192 B | OTA 分区初始化数据 | `7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f` |
-| `esp32_securitychip.bin` | 1,245,104 B | 主应用程序固件（含 SoftAP 配网 + DNS 栈溢出修复） | `a4ea09e9cbfe0978d036e71aa742bdef40385df7bc69ed184de82f2267ae5c36` |
+| `esp32_securitychip.bin` | 1,244,912 B | 主应用程序固件（含 SoftAP 配网 + 栈溢出/日志锁嵌套修复） | `b6d18bede5b5bbcb1ce95d6f9a8296f8cb57c8625168e2ef50c287b3d036026e` |
 
 目标芯片：**ESP32-S3（QFN56，8MB 内置 PSRAM，16MB Flash，USB-Serial/JTAG）**，与项目 `sdkconfig.defaults` 配置一致。
 
@@ -67,7 +67,11 @@ esptool --port COM6 --baud 460800 write_flash -z \
 - **配网热点**：上电后正常广播 `LockBridge-3494`（密码 `12345678`），DNS 强制门户 + 配网页 `http://192.168.4.1/` 均正常。
 - **稳定性**：修复了初版 DNS task 栈溢出导致的反复重启（缓冲区移至静态存储 + 栈 6KB），连续观察 20 秒 0 次重启/panic。
 - **配网闭环**：手机连接热点并在配网页提交 Wi-Fi 后，配置写入 NVS，设备自动重启切回 STA 模式，成功连接 `foxwifi` 并拿到 IP `10.10.50.156`，Web 后台（端口 80）正常启动，配网热点随之关闭。
-- **注意**：配网页需连接到 **2.4GHz** Wi-Fi；设备接入的 Wi-Fi 需与你的访问设备在同一网段且未开启 AP 客户端隔离，否则访问不到后台。
+- **STA 模式两处崩溃修复（曾导致连上 Wi-Fi 后反复重启、Web 后台打不开）**：
+  1. `sys_evt` 栈溢出：`IP_EVENT_STA_GOT_IP` 回调在系统事件小栈里直接跑 `httpd_start()`/MQTT 初始化 → 改为独立 8KB `net_init` 任务执行。
+  2. 日志锁嵌套：`net_log` 的 vprintf hook 内部 `sendto()`（lwIP 会再打日志）在 IDF 5.4.5 下重入 esp_log 自旋锁，触发 `spinlock_acquire assert (lock->count==0)` → 禁用远程日志 hook（UDP 开锁命令监听仍保留）。
+  3. 最终验证：连续观察 25 秒 0 重启 / 0 panic / 0 assert，Web 服务器完整启动，`http://10.10.50.156/` 返回 HTTP 200（登录页），ping 0% 丢包。
+- **注意**：配网页需连接到 **2.4GHz** Wi-Fi；若刷入后 Web 打不开，先看串口日志是否反复 `Rebooting`（多为崩溃重启，而非网络问题）。
 
 ## 重新编译
 
