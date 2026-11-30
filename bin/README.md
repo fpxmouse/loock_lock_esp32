@@ -16,10 +16,12 @@
 
 | 文件 | 大小 | 说明 | SHA256 |
 |---|---:|---|---|
-| `bootloader.bin` | 20,976 B | 引导程序 | `04c05f0fd4929e7495b1eee304978ed4a738cf0bf020646eef4b8456856e2878` |
+| `bootloader.bin` | 20,976 B | 引导程序 | `ee14bc740774b36571d842678ea0238bac7d0fc9564ec5bb155171ace161984c` |
 | `partition-table.bin` | 3,072 B | 分区表（2×3MB OTA） | `c7d595c07cf39d98f070c86debb819a239c9e45c291b62a926402e78b4f0659a` |
 | `ota_data_initial.bin` | 8,192 B | OTA 分区初始化数据 | `7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f` |
-| `esp32_securitychip.bin` | 1,244,912 B | 主应用程序固件（含 SoftAP 配网 + 栈溢出/日志锁嵌套修复） | `b6d18bede5b5bbcb1ce95d6f9a8296f8cb57c8625168e2ef50c287b3d036026e` |
+| `esp32_securitychip.bin` | 1,251,392 B | 主应用程序固件（含 SoftAP 配网 + 栈溢出/日志锁修复 + **全入口 PIN 二次验证**） | `f2038465093ad71c17328184b2f04e4752bec9cd3b5e067720125c65b90b3ca9` |
+
+> **2026-11-30 更新（PIN 版）**：新增设备端 6 位 PIN 二次验证，覆盖 Web `/unlock`、HA/MQTT `UNLOCK:<PIN>`、UDP 调试 `unlock:<PIN>` 全部入口。HA 原生 Lock 实体改为只读 `binary_sensor`，开锁改用 `ha/scripts.yaml` 的 PIN 脚本。固件字节级检查：无真实 MAC、无真实 LTMK，仅含默认 PIN 占位 `123456`（未修改前拒绝一切开锁）。
 
 目标芯片：**ESP32-S3（QFN56，8MB 内置 PSRAM，16MB Flash，USB-Serial/JTAG）**，与项目 `sdkconfig.defaults` 配置一致。
 
