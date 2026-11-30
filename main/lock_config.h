@@ -11,6 +11,8 @@ typedef struct {
     char wifi_ssid[33];       /* Wi-Fi SSID */
     char wifi_pass[65];       /* Wi-Fi Password */
     char web_pass[33];        /* Web UI login password (default "admin") */
+    char unlock_pin[9];       /* 6-digit unlock PIN, second factor for ALL unlock paths */
+    bool pin_custom;          /* true only after user replaces the default PIN */
     char mqtt_broker[64];     /* e.g. "192.168.1.100" */
     uint16_t mqtt_port;       /* e.g. 1883 */
     char mqtt_user[32];       /* e.g. "mqtt_user" */
@@ -59,3 +61,24 @@ esp_err_t lock_config_save_wifi(const char *ssid, const char *pass);
 
 /* Save updated Web UI login password to NVS */
 esp_err_t lock_config_save_web_pass(const char *new_pass);
+
+/* Save the 6-digit unlock PIN (second factor). Rejects default "123456". */
+esp_err_t lock_config_save_unlock_pin(const char *new_pin);
+
+/* PIN verification result codes */
+typedef enum {
+    PIN_CHECK_OK = 0,
+    PIN_CHECK_NOT_CONFIGURED,  /* still default PIN, must be changed first */
+    PIN_CHECK_WRONG,
+    PIN_CHECK_LOCKED,          /* too many failures, temporarily locked */
+    PIN_CHECK_MISSING,         /* no PIN supplied in command */
+} pin_check_result_t;
+
+/* Verify a PIN for unlock. Enforces failure lockout in RAM (5 tries / 60s). */
+pin_check_result_t lock_config_check_pin(const char *pin);
+
+/* Human-readable message for a PIN result code */
+const char *lock_config_pin_message(pin_check_result_t result);
+
+/* Remaining lockout seconds (0 if not locked) */
+uint32_t lock_config_pin_lock_remaining(void);

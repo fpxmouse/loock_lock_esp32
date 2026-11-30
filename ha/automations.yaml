@@ -1,0 +1,23 @@
+# Optional: notify when an unlock attempt is rejected by the device PIN check.
+# Add to automations.yaml (or create via UI using the YAML editor).
+
+- alias: 门锁开锁验证失败提醒
+  description: PIN 错误 / 未设置 / 锁定时推送手机通知
+  mode: single
+  trigger:
+    - platform: mqtt
+      topic: lockbridge/loock/pin_status
+  condition: >-
+    {{ trigger.payload not in ['OK', 'PIN 验证通过'] }}
+  action:
+    - service: persistent_notification.create
+      data:
+        title: 鹿客门锁 · 开锁被拒绝
+        message: >-
+          设备拒绝了开锁请求：{{ trigger.payload }}。
+          如为误操作可忽略；如非本人操作请检查 HA 访问权限与 MQTT 客户端。
+    # 如有手机 App，可取消下面注释并把 notify.mobile_app_xxx 换成你的设备：
+    # - service: notify.mobile_app_my_phone
+    #   data:
+    #     title: 门锁开锁被拒绝
+    #     message: "{{ trigger.payload }}"

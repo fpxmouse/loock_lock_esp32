@@ -1,0 +1,33 @@
+# Loock ESP32 gateway — PIN-verified unlock for Home Assistant
+#
+# Copy the `lock_unlock_with_pin` script into your Home Assistant
+# configuration (either into scripts.yaml, or via Settings > Automations & Scenes
+# > Scripts > Add Script and paste the action YAML).
+#
+# The script asks for a 6-digit PIN in a dialog and publishes
+# `UNLOCK:<pin>` to the MQTT set topic. The ESP32 verifies the PIN against
+# its own NVS-stored value; a wrong PIN is rejected on the device itself.
+#
+# IMPORTANT: replace the MQTT topic below with your configured mqtt_topic.
+# Default in firmware: lockbridge/loock  -> set topic: lockbridge/loock/set
+
+lock_unlock_with_pin:
+  alias: 开锁（PIN 二次验证）
+  description: 输入 6 位 PIN 后由 ESP32 校验并执行开锁
+  mode: single
+  fields:
+    pin:
+      name: 开锁 PIN
+      description: 6 位数字 PIN（与 Web 后台「网络安全」页设置的一致）
+      required: true
+      example: "583920"
+      selector:
+        text:
+          type: password
+  sequence:
+    - service: mqtt.publish
+      data:
+        topic: lockbridge/loock/set
+        payload: "UNLOCK:{{ pin }}"
+        qos: 0
+        retain: false

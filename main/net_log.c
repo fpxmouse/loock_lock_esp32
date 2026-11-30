@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#include <strings.h>
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -9,6 +10,7 @@
 #include "lwip/sockets.h"
 #include "lwip/netdb.h"
 #include "miot_ble.h"
+#include "lock_config.h"
 
 static const char *TAG = "NET_LOG";
 
@@ -102,12 +104,19 @@ static void udp_rx_task(void *pvParameters)
             while (len > 0 && (rx_buffer[len - 1] == '\r' || rx_buffer[len - 1] == '\n')) {
                 rx_buffer[--len] = '\0';
             }
-            ESP_LOGI(TAG, "Received network command: '%s'", rx_buffer);
-            if (strcasecmp(rx_buffer, "unlock") == 0 ||
-                strcasecmp(rx_buffer, "open") == 0 ||
-                strcasecmp(rx_buffer, "retry") == 0) {
-                ESP_LOGI(TAG, "Triggering unlock command via network request!");
-                miot_ble_trigger_unlock();
+            ESP_LOGI(TAG, "Received network command: %s",
+                     strncmp(rx_buffer, "unlock", 6) == 0 ? "unlock(...)" : rx_buffer);
+            /* Unlock over UDP requires the same device-side PIN as all other paths:
+             *   unlock:<6-digit PIN>
+             * Never log the raw command (it contains the PIN). */
+            if (strncasecmp(rx_buffer, "unlock:", 7) == 0) {
+                pin_check_result_t pr = lock_config_check_pin(rx_buffer + 7);
+                if (pr == PIN_CHECK_OK) {
+                    ESP_LOGI(TAG, "UDP unlock PIN verified. Triggering unlock.");
+                    miot_ble_trigger_unlock();
+                } else {
+                    ESP_LOGW(TAG, "UDP unlock rejected: %s", lock_config_pin_message(pr));
+                }
             }
         }
     }

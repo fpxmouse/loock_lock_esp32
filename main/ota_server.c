@@ -294,6 +294,36 @@ static esp_err_t config_password_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* POST /config/pin - Set the 6-digit unlock second factor */
+static esp_err_t config_pin_handler(httpd_req_t *req)
+{
+    if (!is_authenticated(req)) {
+        return send_unauthorized(req);
+    }
+    char buf[128] = {0};
+    int ret = httpd_req_recv(req, buf, MIN(req->content_len, sizeof(buf) - 1));
+    if (ret <= 0) {
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"status\":\"error\",\"message\":\"请求为空\"}");
+        return ESP_OK;
+    }
+    buf[ret] = '\0';
+
+    char pin[16] = {0};
+    json_get_string(buf, "pin", pin, sizeof(pin));
+
+    esp_err_t err = lock_config_save_unlock_pin(pin);
+    httpd_resp_set_type(req, "application/json");
+    if (err == ESP_OK) {
+        httpd_resp_sendstr(req, "{\"status\":\"ok\",\"message\":\"开锁 PIN 已更新！后续所有开锁操作均需输入此 PIN。\"}");
+    } else {
+        httpd_resp_sendstr(req, "{\"status\":\"error\",\"message\":\"PIN 必须为 6 位数字，且不能为默认 123456\"}");
+    }
+    memset(pin, 0, sizeof(pin));
+    memset(buf, 0, sizeof(buf));
+    return ESP_OK;
+}
+
 /* GET / - Web UI using compact tabbed layout and chunked responses */
 static esp_err_t index_get_handler(httpd_req_t *req)
 {
@@ -388,6 +418,17 @@ static esp_err_t index_get_handler(httpd_req_t *req)
         "<button class='btn btn-outline' onclick='closeModal()'>取 消</button>"
         "<button id='modal-confirm' class='btn'>确 定</button>"
         "</div></div></div>"
+        "<div id='pin-modal' class='modal-mask'>"
+        "<div class='modal-box'>"
+        "<div class='modal-title'>二次验证 · 开锁 PIN</div>"
+        "<div class='modal-msg'>请输入 6 位开锁 PIN（与 HA 脚本使用同一个 PIN）</div>"
+        "<input id='pin-input' type='password' inputmode='numeric' maxlength='6' placeholder='6 位数字 PIN' "
+        "style='width:100%;padding:12px;font-size:18px;text-align:center;letter-spacing:6px;"
+        "border:1.5px solid #e5e6eb;border-radius:10px;margin:14px 0;background:#f7f8fa;'>"
+        "<div class='modal-actions'>"
+        "<button class='btn btn-outline' onclick='closePinModal()'>取 消</button>"
+        "<button class='btn' onclick='confirmUnlock()'>确认开锁</button>"
+        "</div></div></div>"
         "<div class='header'>"
         "<div class='brand'>"
         "<div class='brand-icon'>🛡️</div>"
@@ -452,6 +493,14 @@ static esp_err_t index_get_handler(httpd_req_t *req)
         anti_str,
         g_lock_cfg.mac[0] ? g_lock_cfg.mac : "未配置");
     httpd_resp_send_chunk(req, c_buf, strlen(c_buf));
+
+    if (!g_lock_cfg.pin_custom) {
+        const char *pin_warn =
+            "<div class='tip' style='margin:0 0 14px;color:#f53f3f;background:#ffece8;padding:12px 14px;'>"
+            "⚠️ 安全提示：尚未设置开锁 PIN，当前所有开锁入口已被禁用。"
+            "请在「网络安全」页设置一个 6 位数字 PIN 后才能开锁。</div>";
+        httpd_resp_send_chunk(req, pin_warn, strlen(pin_warn));
+    }
 
     const char *p_ctrl_2 =
         "<button class='btn btn-unlock' onclick='triggerUnlock()'>🚪 执行一键开锁</button>"
@@ -574,12 +623,15 @@ static esp_err_t index_get_handler(httpd_req_t *req)
         g_lock_cfg.wifi_ssid);
     httpd_resp_send_chunk(req, w_buf, strlen(w_buf));
 
-    const char *p_net_2 =
+    const char *p_net_wifi_tail =
         "<div class='form-grp'><label>Wi-Fi 密码:</label>"
         "<input id='w_pass' type='password' placeholder='留空保持原密码不变'></div>"
         "<div class='tip' style='margin-bottom:12px;'>⚠️ 更新网络配置后，网关将自动重启并尝试连入新 Wi-Fi 网络。请核实网络信息准确无误。</div>"
         "<button class='btn btn-warn' onclick='saveWifiCfg()'>保存网络设置并重启</button>"
-        "</div>"
+        "</div>";
+    httpd_resp_send_chunk(req, p_net_wifi_tail, strlen(p_net_wifi_tail));
+
+    const char *p_sec_1 =
         "<div class='card'>"
         "<div class='card-header'>"
         "<div class='card-title'>🔑 控制台访问密码</div>"
@@ -588,8 +640,25 @@ static esp_err_t index_get_handler(httpd_req_t *req)
         "<div class='form-grp'><label>新访问密码:</label>"
         "<input id='cfg_web_pass' type='password' placeholder='设置新访问密码 (默认密码: admin)'></div>"
         "<button class='btn' onclick='saveWebPass()'>更新访问密码</button>"
+        "</div>"
+        "<div class='card'>"
+        "<div class='card-header'>"
+        "<div class='card-title'>🛡️ 开锁二次验证 PIN</div>"
+        "<div class='card-desc'>所有开锁入口（Web、Home Assistant / MQTT）均需输入此 6 位 PIN</div>"
+        "</div>";
+    httpd_resp_send_chunk(req, p_sec_1, strlen(p_sec_1));
+
+    const char *pin_status_html = g_lock_cfg.pin_custom
+        ? "<div class='tip' style='margin-bottom:12px;'>✅ 已设置自定义 PIN。PIN 仅保存在设备 NVS 中，不在网页或日志显示。</div>"
+        : "<div class='tip' style='margin-bottom:12px;color:#f53f3f;'>⚠️ 尚未设置开锁 PIN。当前所有开锁操作均被拒绝，请立即设置一个 6 位数字 PIN（不可为 123456）。</div>";
+    httpd_resp_send_chunk(req, pin_status_html, strlen(pin_status_html));
+
+    const char *p_sec_2 =
+        "<div class='form-grp'><label>新开锁 PIN (6 位数字):</label>"
+        "<input id='cfg_unlock_pin' type='password' inputmode='numeric' maxlength='6' placeholder='例如 583920 (请勿使用 123456)'></div>"
+        "<button class='btn' onclick='saveUnlockPin()'>设置开锁 PIN</button>"
         "</div></div>";
-    httpd_resp_send_chunk(req, p_net_2, strlen(p_net_2));
+    httpd_resp_send_chunk(req, p_sec_2, strlen(p_sec_2));
 
     /* Panel 5: Maintenance & JavaScript */
     const char *part5 =
@@ -640,8 +709,18 @@ static esp_err_t index_get_handler(httpd_req_t *req)
         "  document.getElementById('modal').style.display='none';"
         "}"
         "function triggerUnlock(){"
-        "  showToast('正在向门锁发送开锁指令...','info');"
-        "  fetch('/unlock',{method:'POST'}).then(function(r){return r.json();}).then(function(d){"
+        "  document.getElementById('pin-input').value='';"
+        "  document.getElementById('pin-modal').style.display='flex';"
+        "  setTimeout(function(){document.getElementById('pin-input').focus();},100);"
+        "}"
+        "function closePinModal(){document.getElementById('pin-modal').style.display='none';}"
+        "function confirmUnlock(){"
+        "  var pin=document.getElementById('pin-input').value.trim();"
+        "  if(pin.length!==6){showToast('请输入 6 位数字 PIN','error');return;}"
+        "  closePinModal();"
+        "  showToast('正在验证 PIN 并下发开锁指令...','info');"
+        "  fetch('/unlock',{method:'POST',headers:{'Content-Type':'application/json'},"
+        "    body:JSON.stringify({pin:pin})}).then(function(r){return r.json();}).then(function(d){"
         "    showToast(d.message||'开锁指令已执行',d.status==='ok'?'success':'error');"
         "  }).catch(function(e){showToast('网络请求失败: '+e,'error');});"
         "}"
@@ -730,6 +809,18 @@ static esp_err_t index_get_handler(httpd_req_t *req)
         "    if(d.status==='ok')document.getElementById('cfg_web_pass').value='';"
         "  }).catch(function(e){showToast('更新失败: '+e,'error');});"
         "}"
+        "function saveUnlockPin(){"
+        "  var p=document.getElementById('cfg_unlock_pin').value.trim();"
+        "  if(!/^[0-9]{6}$/.test(p)){showToast('PIN 必须为 6 位数字','error');return;}"
+        "  if(p==='123456'){showToast('不能使用默认 PIN 123456，请更换','error');return;}"
+        "  showToast('正在保存开锁 PIN...','info');"
+        "  fetch('/config/pin',{method:'POST',headers:{'Content-Type':'application/json'},"
+        "    body:JSON.stringify({pin:p})}).then(function(r){return r.json();}).then(function(d){"
+        "    showToast(d.message||'开锁 PIN 已保存',d.status==='ok'?'success':'error');"
+        "    if(d.status==='ok'){document.getElementById('cfg_unlock_pin').value='';"
+        "      setTimeout(function(){location.reload();},1500);}"
+        "  }).catch(function(e){showToast('保存失败: '+e,'error');});"
+        "}"
         "function startOta(){"
         "  var f=document.getElementById('firmware').files[0];"
         "  if(!f){showToast('请先选择固件镜像 (.bin) 文件','error');return;}"
@@ -794,17 +885,45 @@ static esp_err_t index_get_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-/* POST /unlock - Trigger unlock */
+/* POST /unlock - Trigger unlock (requires 6-digit PIN in JSON body) */
 static esp_err_t unlock_post_handler(httpd_req_t *req)
 {
     if (!is_authenticated(req)) {
         return send_unauthorized(req);
     }
-    ESP_LOGI(TAG, "HTTP /unlock called, initiating unlock sequence...");
+
+    char buf[256] = {0};
+    if (req->content_len > 0) {
+        int ret = httpd_req_recv(req, buf, MIN(req->content_len, sizeof(buf) - 1));
+        if (ret > 0) buf[ret] = '\0';
+    }
+
+    char pin[16] = {0};
+    if (!json_get_string(buf, "pin", pin, sizeof(pin))) {
+        const char *p = strstr(buf, "pin=");
+        if (p) strlcpy(pin, p + 4, sizeof(pin));
+    }
+
+    pin_check_result_t pr = lock_config_check_pin(pin);
+    if (pr != PIN_CHECK_OK) {
+        ESP_LOGW(TAG, "Web /unlock rejected: %s", lock_config_pin_message(pr));
+        char resp[320];
+        snprintf(resp, sizeof(resp),
+                 "{\"status\":\"error\",\"message\":\"%s\"}", lock_config_pin_message(pr));
+        httpd_resp_set_status(req, "403 Forbidden");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
+        memset(pin, 0, sizeof(pin));
+        return ESP_OK;
+    }
+
+    ESP_LOGI(TAG, "Web /unlock PIN verified, initiating unlock sequence...");
     miot_ble_trigger_action(BLE_ACTION_UNLOCK, 0);
-    const char *resp = "{\"status\":\"ok\",\"message\":\"开锁指令已下发，正在建立安全蓝牙连接...\"}";
+    const char *resp = "{\"status\":\"ok\",\"message\":\"PIN 验证通过，开锁指令已下发，正在建立安全蓝牙连接...\"}";
     httpd_resp_set_type(req, "application/json");
-    return httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
+    httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
+    memset(pin, 0, sizeof(pin));
+    return ESP_OK;
 }
 
 /* POST /child_lock - Toggle Child Lock */
@@ -1232,6 +1351,13 @@ esp_err_t ota_server_start(void)
         .handler = config_password_handler,
     };
     httpd_register_uri_handler(s_server, &cfg_pass_uri);
+
+    httpd_uri_t cfg_pin_uri = {
+        .uri = "/config/pin",
+        .method = HTTP_POST,
+        .handler = config_pin_handler,
+    };
+    httpd_register_uri_handler(s_server, &cfg_pin_uri);
 
     httpd_uri_t index_uri = {
         .uri = "/",

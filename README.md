@@ -36,8 +36,14 @@
    - 提供状态卡片、一键开锁测试与设备软重启按钮。
 
 4. **Home Assistant MQTT 自动发现 (MQTT Discovery)**：
-   - 启动时自动向 `homeassistant/lock/<dev_id>/config` 发布 Discovery 载荷。
-   - HA 自动生成 Lock 实体，支持开锁操作与自动恢复锁定状态展示。
+   - 启动时自动向 `homeassistant/binary_sensor/<dev_id>_lock/config` 发布**只读门锁状态**实体。
+   - **开锁不再通过 HA 原生 Lock 实体直接触发**（避免任何进入 HA 的人一键开锁）。必须使用下方 `ha/scripts.yaml` 中带 PIN 的脚本，由设备端校验 6 位 PIN 后才执行。
+
+4.1 **🛡️ 开锁二次验证（设备端 PIN，全入口强制）**：
+   - 所有开锁入口（Web 后台、HA/MQTT、UDP 调试命令）都必须在命令中携带同一个 6 位数字 PIN，**由 ESP32 本地校验**。
+   - PIN 只在设备 NVS 中保存，永不写入日志、网页源码或 MQTT 主题。默认 PIN `123456` 仅作为占位，**在用户主动修改前所有开锁均被拒绝**。
+   - 连续 5 次错误 PIN 将锁定 60 秒（重启后清零），防止暴力枚举。
+   - 校验失败原因通过 `<mqtt_topic>/pin_status` 主题发布，可在 HA 中创建提醒自动化。
 
 5. **无线双分区 OTA 固件升级**：
    - 16MB Flash 定制分区表：`ota_0` (3MB) 与 `ota_1` (3MB)。
@@ -110,13 +116,53 @@ python3 token_extractor.py
 | 路径 | 方法 | 功能描述 | 示例 / 说明 |
 |---|---|---|---|
 | `/` | `GET` | 选项卡式 Web 管理与 OTA 上传界面 | 浏览器直接打开 `http://<ESP32_IP>/` |
-| `/unlock` | `POST` / `GET` | 触发门锁蓝牙连接并开锁 | `curl -X POST http://<ESP32_IP>/unlock` |
+| `/unlock` | `POST` | 触发开锁，**必须带 6 位 PIN**（JSON `{"pin":"123456"}`） | `curl -X POST http://<ESP32_IP>/unlock -H 'Content-Type: application/json' -d '{"pin":"<你的PIN>"}'` |
+| `/config/pin` | `POST` | 设置 6 位开锁 PIN（不可为 123456） | JSON `{"pin":"583920"}` |
 | `/reboot` | `POST` | 重启 ESP32 设备 | `curl -X POST http://<ESP32_IP>/reboot` |
 | `/config/lock` | `POST` | 配置门锁 MAC、加密类型、PIN 与 LTMK | JSON 提交，PIN 仅在内存派生后销毁 |
 | `/config/mqtt` | `POST` | 配置 MQTT Broker、端口、主题、名称等 | 热重载，即时重新连接 Broker |
 | `/config/wifi` | `POST` | 配置 Wi-Fi SSID 与密码 | 保存后设备自动重启连接新网络 |
 | `/status` | `GET` | 获取当前设备系统与运行状态 JSON | `curl http://<ESP32_IP>/status` |
 | `/update` | `POST` | 无线 OTA 刷入固件二进制流 | `python3 ota.py <ESP32_IP>` |
+
+---
+
+## Home Assistant 接入（带 PIN 二次验证）
+
+> 现状：任何进入 HA 的人（或任何能连到 MQTT Broker、知道 topic 的人）都不应能一键开锁。
+> 本固件把 PIN 校验放在**设备端**，HA 里只放一个"输入 PIN → 发命令"的脚本；即使有人绕过 HA 直接发 MQTT，没有正确 PIN 也开不了锁。
+
+### 第一步：设置开锁 PIN（必做）
+
+1. 浏览器打开 `http://<ESP32_IP>/`，登录后进入 **网络安全** 选项卡。
+2. 在「🛡️ 开锁二次验证 PIN」中填写一个 6 位数字（**不要用 123456**），点击「设置开锁 PIN」。
+3. 设置完成前，所有开锁入口均被拒绝；Web 首页会显示红色提示。
+
+### 第二步：把脚本加入 Home Assistant
+
+1. 将 [`ha/scripts.yaml`](ha/scripts.yaml) 中的 `lock_unlock_with_pin` 脚本加入 HA：
+   - 方式 A：把整个文件复制到 HA 配置目录的 `scripts.yaml`（若你使用拆分配置）。
+   - 方式 B：`设置 → 自动化与场景 → 脚本 → 添加脚本`，切到 YAML 模式粘贴脚本定义。
+2. 若你改过 MQTT Topic（默认 `lockbridge/loock`），把脚本里的 `topic: lockbridge/loock/set` 改成 `<你的topic>/set`。
+3. 在 HA 里创建一个**脚本实体卡片**指向 `script.lock_unlock_with_pin`。点按后会弹出输入框要求输入 6 位 PIN——这就是二次验证。
+4. （可选）将 [`ha/automations.yaml`](ha/automations.yaml) 的失败提醒自动化加入 HA，PIN 错误时手机会收到通知。
+
+### 第三步：MQTT 主题变更
+
+| 主题 | 方向 | 说明 |
+|---|---|---|
+| `<topic>/set` | HA → 设备 | 开锁命令：`UNLOCK:<6位PIN>`；其他命令 `LOCK` / `ON` / `OFF` 不变 |
+| `<topic>/state` | 设备 → HA | 门锁状态 `LOCKED` / `UNLOCKED`（只读） |
+| `<topic>/pin_status` | 设备 → HA | PIN 校验结果；失败时发布具体原因 |
+
+> **注意**：原来的 `homeassistant/lock/.../config` 实体已改为 `binary_sensor`（只读）。
+> 升级固件后 HA 里旧的 Lock 实体会变成"不可用"，删除它即可；新实体为「鹿客门锁 状态」。
+
+### 常见问题
+
+- **点 HA 里的旧锁实体没反应？** 正常，已禁用直接开锁。请用带 PIN 的脚本。
+- **忘记 PIN？** 无法从设备读回（PIN 只存 NVS 且日志绝不输出）。可通过串口进入配网模式重新配置，或直接擦除 NVS 后重新走配网流程（会清空 Wi-Fi / MQTT 设置）。
+- **PIN 输错 5 次会怎样？** 锁定 60 秒，期间所有开锁均拒绝，包括 Web 和 HA。
 
 ---
 

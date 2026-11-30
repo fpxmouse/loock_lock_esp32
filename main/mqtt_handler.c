@@ -23,6 +23,7 @@ static char s_topic_anti_lock_set[96] = "lockbridge/loock/anti_lock/set";
 static char s_topic_door_state[96] = "lockbridge/loock/door/state";
 static char s_topic_door_detail[96] = "lockbridge/loock/door/detail";
 static char s_topic_refresh_set[96] = "lockbridge/loock/refresh/set";
+static char s_topic_pin_status[96] = "lockbridge/loock/pin_status";
 
 static char s_dev_id[48] = "lockbridge_loock";
 
@@ -97,25 +98,40 @@ static void publish_ha_discovery(void)
 
     /* 1. Lock Entity */
     snprintf(topic_disc, sizeof(topic_disc), "homeassistant/lock/%s/config", s_dev_id);
+    /* 1. Lock STATE as read-only binary_sensor (device_class lock).
+     * MQTT lock platform requires command_topic, so we deliberately avoid it:
+     * unlock is only possible through the PIN-verified script (ha/scripts.yaml). */
+    snprintf(topic_disc, sizeof(topic_disc), "homeassistant/binary_sensor/%s_lock/config", s_dev_id);
     snprintf(payload, sizeof(payload),
         "{"
-        "\"name\":\"%s\","
+        "\"name\":\"%s 状态\","
         "\"unique_id\":\"%s_lock\","
-        "\"command_topic\":\"%s\","
         "\"state_topic\":\"%s\","
         "\"availability_topic\":\"%s\","
         "\"payload_available\":\"online\","
         "\"payload_not_available\":\"offline\","
-        "\"payload_unlock\":\"UNLOCK\","
-        "\"payload_lock\":\"LOCK\","
-        "\"state_unlocked\":\"UNLOCKED\","
-        "\"state_locked\":\"LOCKED\","
-        "\"optimistic\":true,"
+        "\"device_class\":\"lock\","
+        "\"payload_on\":\"UNLOCKED\","
+        "\"payload_off\":\"LOCKED\","
         "\"qos\":0,"
         "\"retain\":false,"
         "%s"
         "}",
-        lock_name, s_dev_id, s_topic_set, s_topic_state, s_topic_avail, dev_json);
+        lock_name, s_dev_id, s_topic_state, s_topic_avail, dev_json);
+    esp_mqtt_client_publish(s_mqtt_client, topic_disc, payload, 0, 1, 1);
+
+    /* 1b. PIN verification status sensor (denial reasons appear in HA) */
+    snprintf(topic_disc, sizeof(topic_disc), "homeassistant/sensor/%s_pin_status/config", s_dev_id);
+    snprintf(payload, sizeof(payload),
+        "{"
+        "\"name\":\"%s 开锁验证\","
+        "\"unique_id\":\"%s_pin_status\","
+        "\"state_topic\":\"%s\","
+        "\"availability_topic\":\"%s\","
+        "\"icon\":\"mdi:shield-key\","
+        "%s"
+        "}",
+        lock_name, s_dev_id, s_topic_pin_status, s_topic_avail, dev_json);
     esp_mqtt_client_publish(s_mqtt_client, topic_disc, payload, 0, 1, 1);
 
     /* 2. Battery Sensor */
@@ -248,10 +264,56 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         ESP_LOGI(TAG, "MQTT command received on %s: [%s]", topic_buf, data_buf);
 
         if (strcmp(topic_buf, s_topic_set) == 0) {
-            if (strstr(data_buf, "UNLOCK") != NULL) {
-                ESP_LOGI(TAG, "Triggering BLE unlock from Home Assistant MQTT command!");
-                mqtt_handler_publish_state("UNLOCKING");
-                miot_ble_trigger_action(BLE_ACTION_UNLOCK, 0);
+            /* Format: UNLOCK:<6-digit PIN>  (PIN is the device-side second factor)
+             * Also accepts JSON: {"cmd":"UNLOCK","pin":"123456"}
+             * Plain "UNLOCK" is ALWAYS rejected. */
+            bool is_unlock = false;
+            char pin[16] = {0};
+
+            if (strncmp(data_buf, "UNLOCK:", 7) == 0) {
+                is_unlock = true;
+                strlcpy(pin, data_buf + 7, sizeof(pin));
+            } else if (strncmp(data_buf, "UNLOCK ", 7) == 0) {
+                is_unlock = true;
+                strlcpy(pin, data_buf + 7, sizeof(pin));
+            } else if (strstr(data_buf, "UNLOCK") != NULL) {
+                is_unlock = true;  /* JSON or bare UNLOCK -> pin stays empty */
+                char json_pin[16] = {0};
+                const char *p = strstr(data_buf, "\"pin\"");
+                if (!p) p = strstr(data_buf, "\"PIN\"");
+                if (p) {
+                    const char *colon = strchr(p, ':');
+                    if (colon) {
+                        const char *q = strchr(colon, '"');
+                        if (q) {
+                            q++;
+                            const char *end = strchr(q, '"');
+                            if (end && (size_t)(end - q) < sizeof(json_pin)) {
+                                memcpy(json_pin, q, end - q);
+                                json_pin[end - q] = '\0';
+                                strlcpy(pin, json_pin, sizeof(pin));
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (is_unlock) {
+                pin_check_result_t pr = lock_config_check_pin(pin);
+                if (pr == PIN_CHECK_OK) {
+                    ESP_LOGI(TAG, "PIN verified. Triggering BLE unlock from MQTT command.");
+                    esp_mqtt_client_publish(s_mqtt_client, s_topic_pin_status, "OK", 0, 1, 0);
+                    mqtt_handler_publish_state("UNLOCKING");
+                    miot_ble_trigger_action(BLE_ACTION_UNLOCK, 0);
+                } else {
+                    ESP_LOGW(TAG, "Unlock rejected: %s", lock_config_pin_message(pr));
+                    esp_mqtt_client_publish(s_mqtt_client, s_topic_pin_status,
+                                            lock_config_pin_message(pr), 0, 1, 0);
+                    /* Keep state LOCKED and announce denial */
+                    esp_mqtt_client_publish(s_mqtt_client, s_topic_state, "LOCKED", 0, 1, 1);
+                }
+                memset(pin, 0, sizeof(pin));
+                break;
             }
         } else if (strcmp(topic_buf, s_topic_child_lock_set) == 0) {
             bool enable = (strcasecmp(data_buf, "ON") == 0 || strcmp(data_buf, "1") == 0);
@@ -292,6 +354,7 @@ esp_err_t mqtt_handler_start(void)
     snprintf(s_topic_door_state, sizeof(s_topic_door_state), "%s/door/state", base_topic);
     snprintf(s_topic_door_detail, sizeof(s_topic_door_detail), "%s/door/detail", base_topic);
     snprintf(s_topic_refresh_set, sizeof(s_topic_refresh_set), "%s/refresh/set", base_topic);
+    snprintf(s_topic_pin_status, sizeof(s_topic_pin_status), "%s/pin_status", base_topic);
 
     for (size_t i = 0; i < strlen(base_topic) && i < sizeof(s_dev_id) - 1; i++) {
         char c = base_topic[i];

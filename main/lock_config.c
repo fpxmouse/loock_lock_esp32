@@ -7,10 +7,17 @@
 #include "esp_rom_md5.h"
 #include "psa/crypto.h"
 #include "security_chip.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 static const char *TAG = "LOCK_CFG";
 static const char *NVS_NS = "lock_cfg";
 static const char *DEFAULT_IV_HEX = "7aa4c68c590d4031b980d98b41023800";
+static const char *DEFAULT_UNLOCK_PIN = "123456";
+
+/* PIN brute-force protection: RAM only, resets on reboot (no flash wear) */
+static uint8_t s_pin_failures = 0;
+static uint32_t s_pin_lock_until_tick = 0;  /* tick count when lockout expires */
 
 lock_config_t g_lock_cfg = {0};
 lock_live_state_t g_lock_state = {
@@ -95,18 +102,33 @@ esp_err_t lock_config_init(void)
             snprintf(g_lock_cfg.web_pass, sizeof(g_lock_cfg.web_pass), "%s", "admin");
         }
 
+        len = sizeof(g_lock_cfg.unlock_pin);
+        if (nvs_get_str(handle, "unlock_pin", g_lock_cfg.unlock_pin, &len) != ESP_OK ||
+            g_lock_cfg.unlock_pin[0] == '\0') {
+            snprintf(g_lock_cfg.unlock_pin, sizeof(g_lock_cfg.unlock_pin), "%s", DEFAULT_UNLOCK_PIN);
+        }
+        uint8_t pin_custom = 0;
+        nvs_get_u8(handle, "pin_custom", &pin_custom);
+        g_lock_cfg.pin_custom = (pin_custom == 1 && strlen(g_lock_cfg.unlock_pin) == 6);
+
         nvs_close(handle);
     } else {
         /* Fallback if NVS read failed */
         snprintf(g_lock_cfg.mac, sizeof(g_lock_cfg.mac), "%s", LOCK_MAC_STR);
         snprintf(g_lock_cfg.ltmk_hex, sizeof(g_lock_cfg.ltmk_hex), "%s", LOCK_LTMK_HEX);
+        snprintf(g_lock_cfg.unlock_pin, sizeof(g_lock_cfg.unlock_pin), "%s", DEFAULT_UNLOCK_PIN);
+        g_lock_cfg.pin_custom = false;
         g_lock_cfg.is_configured = false;
     }
+    if (g_lock_cfg.unlock_pin[0] == '\0') {
+        snprintf(g_lock_cfg.unlock_pin, sizeof(g_lock_cfg.unlock_pin), "%s", DEFAULT_UNLOCK_PIN);
+    }
 
-    ESP_LOGI(TAG, "Config initialized: MAC=%s, KeyStatus=%s, Wi-Fi=%s, MQTT=%s:%d, Topic=%s, LockName=%s, AutoLock=%ds",
+    ESP_LOGI(TAG, "Config initialized: MAC=%s, KeyStatus=%s, Wi-Fi=%s, MQTT=%s:%d, Topic=%s, LockName=%s, AutoLock=%ds, UnlockPIN=%s",
              g_lock_cfg.mac, g_lock_cfg.is_configured ? "Ready" : "Not Configured", g_lock_cfg.wifi_ssid,
              g_lock_cfg.mqtt_broker, g_lock_cfg.mqtt_port,
-             g_lock_cfg.mqtt_topic, g_lock_cfg.lock_name, g_lock_cfg.auto_lock_sec);
+             g_lock_cfg.mqtt_topic, g_lock_cfg.lock_name, g_lock_cfg.auto_lock_sec,
+             g_lock_cfg.pin_custom ? "custom" : "DEFAULT (must change)");
     return ESP_OK;
 }
 
@@ -291,4 +313,107 @@ esp_err_t lock_config_save_web_pass(const char *new_pass)
     snprintf(g_lock_cfg.web_pass, sizeof(g_lock_cfg.web_pass), "%s", new_pass);
     ESP_LOGI(TAG, "Web UI password updated in NVS: %s", g_lock_cfg.web_pass);
     return ESP_OK;
+}
+
+/* ---------- Unlock PIN (second factor) ---------- */
+
+static bool pin_is_six_digits(const char *pin)
+{
+    if (!pin || strlen(pin) != 6) return false;
+    for (size_t i = 0; i < 6; i++) {
+        if (pin[i] < '0' || pin[i] > '9') return false;
+    }
+    return true;
+}
+
+esp_err_t lock_config_save_unlock_pin(const char *new_pin)
+{
+    if (!pin_is_six_digits(new_pin)) {
+        ESP_LOGE(TAG, "Unlock PIN must be exactly 6 digits");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (strcmp(new_pin, DEFAULT_UNLOCK_PIN) == 0) {
+        ESP_LOGE(TAG, "Refusing to keep the default unlock PIN");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &handle);
+    if (err != ESP_OK) return err;
+
+    err = nvs_set_str(handle, "unlock_pin", new_pin);
+    if (err == ESP_OK) err = nvs_set_u8(handle, "pin_custom", 1);
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+    if (err != ESP_OK) return err;
+
+    snprintf(g_lock_cfg.unlock_pin, sizeof(g_lock_cfg.unlock_pin), "%s", new_pin);
+    g_lock_cfg.pin_custom = true;
+    s_pin_failures = 0;
+    s_pin_lock_until_tick = 0;
+
+    /* Never log the PIN itself */
+    ESP_LOGI(TAG, "Unlock PIN saved to NVS (custom=1). PIN value is never logged.");
+    return ESP_OK;
+}
+
+uint32_t lock_config_pin_lock_remaining(void)
+{
+    if (s_pin_lock_until_tick == 0) return 0;
+    uint32_t now = xTaskGetTickCount();
+    if ((int32_t)(s_pin_lock_until_tick - now) <= 0) {
+        s_pin_lock_until_tick = 0;
+        s_pin_failures = 0;
+        return 0;
+    }
+    return (s_pin_lock_until_tick - now) / configTICK_RATE_HZ;
+}
+
+pin_check_result_t lock_config_check_pin(const char *pin)
+{
+    if (lock_config_pin_lock_remaining() > 0) {
+        return PIN_CHECK_LOCKED;
+    }
+    if (!g_lock_cfg.pin_custom) {
+        return PIN_CHECK_NOT_CONFIGURED;
+    }
+    if (!pin || pin[0] == '\0') {
+        return PIN_CHECK_MISSING;
+    }
+
+    /* Constant-time-ish comparison over fixed 6 bytes to avoid trivial timing leak */
+    const char *expected = g_lock_cfg.unlock_pin;
+    uint8_t diff = 0;
+    for (int i = 0; i < 6; i++) {
+        diff |= (uint8_t)(expected[i] ^ (pin[i] ? pin[i] : 0));
+    }
+    if (strlen(pin) != 6) diff |= 1;
+
+    if (diff == 0) {
+        s_pin_failures = 0;
+        s_pin_lock_until_tick = 0;
+        return PIN_CHECK_OK;
+    }
+
+    s_pin_failures++;
+    ESP_LOGW(TAG, "Unlock PIN rejected (attempt %u/5)", s_pin_failures);
+    if (s_pin_failures >= 5) {
+        s_pin_lock_until_tick = xTaskGetTickCount() + 60 * configTICK_RATE_HZ;
+        s_pin_failures = 5;
+        ESP_LOGW(TAG, "Too many failed PIN attempts: locked for 60 seconds");
+        return PIN_CHECK_LOCKED;
+    }
+    return PIN_CHECK_WRONG;
+}
+
+const char *lock_config_pin_message(pin_check_result_t result)
+{
+    switch (result) {
+        case PIN_CHECK_OK:              return "PIN 验证通过";
+        case PIN_CHECK_NOT_CONFIGURED:  return "尚未设置开锁 PIN，请先在 Web 后台「网络安全」页设置 6 位数字 PIN（默认 123456 不可用于开锁）";
+        case PIN_CHECK_WRONG:           return "开锁 PIN 错误";
+        case PIN_CHECK_LOCKED:          return "PIN 连续错误次数过多，已锁定 60 秒";
+        case PIN_CHECK_MISSING:         return "缺少开锁 PIN，请在开锁命令中携带 PIN";
+        default:                        return "PIN 验证失败";
+    }
 }
