@@ -17,6 +17,37 @@
 
 static const char *TAG = "APP_MAIN";
 
+/* IP obtained in the small sys_evt task context; defer heavy init to its own task
+   so that httpd_start()/mqtt init stack usage cannot overflow sys_evt. */
+static char g_got_ip_str[32];
+
+static void network_init_task(void *arg)
+{
+    net_log_start(g_got_ip_str);
+
+    /* Start HTTP Web UI & OTA Server */
+    ota_server_start();
+
+    /* Start Home Assistant MQTT integration */
+    mqtt_handler_start();
+
+    /* Start SNTP time sync for OTP generation */
+    if (!esp_sntp_enabled()) {
+        esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
+        esp_sntp_setservername(0, "ntp.aliyun.com");
+        esp_sntp_setservername(1, "pool.ntp.org");
+        esp_sntp_init();
+    }
+
+    ESP_LOGI(TAG, "=======================================================");
+    ESP_LOGI(TAG, "=== Network logging active on UDP port %d ===", NET_LOG_PORT);
+    ESP_LOGI(TAG, "=== HTTP OTA Web UI active at http://%s/ ===", g_got_ip_str);
+    ESP_LOGI(TAG, "=== Home Assistant MQTT connecting to %s:%d ===", g_lock_cfg.mqtt_broker, g_lock_cfg.mqtt_port);
+    ESP_LOGI(TAG, "=== System ready. Waiting for explicit unlock command. ===");
+    ESP_LOGI(TAG, "=======================================================");
+    vTaskDelete(NULL);
+}
+
 static void wifi_event_handler(void* arg, esp_event_base_t event_base,
                                int32_t event_id, void* event_data)
 {
@@ -32,33 +63,11 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base,
         esp_wifi_connect();
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t* event = (ip_event_got_ip_t*) event_data;
-        char ip_str[32];
-        esp_ip4addr_ntoa(&event->ip_info.ip, ip_str, sizeof(ip_str));
-        ESP_LOGI(TAG, "Wi-Fi connected! Got IP: %s", ip_str);
+        esp_ip4addr_ntoa(&event->ip_info.ip, g_got_ip_str, sizeof(g_got_ip_str));
+        ESP_LOGI(TAG, "Wi-Fi connected! Got IP: %s", g_got_ip_str);
 
-        /* Start UDP broadcast/unicast logging now that IP is active */
-        net_log_start(ip_str);
-
-        /* Start HTTP Web UI & OTA Server */
-        ota_server_start();
-
-        /* Start Home Assistant MQTT integration */
-        mqtt_handler_start();
-
-        /* Start SNTP time sync for OTP generation */
-        if (!esp_sntp_enabled()) {
-            esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
-            esp_sntp_setservername(0, "ntp.aliyun.com");
-            esp_sntp_setservername(1, "pool.ntp.org");
-            esp_sntp_init();
-        }
-
-        ESP_LOGI(TAG, "=======================================================");
-        ESP_LOGI(TAG, "=== Network logging active on UDP port %d ===", NET_LOG_PORT);
-        ESP_LOGI(TAG, "=== HTTP OTA Web UI active at http://%s/ ===", ip_str);
-        ESP_LOGI(TAG, "=== Home Assistant MQTT connecting to %s:%d ===", g_lock_cfg.mqtt_broker, g_lock_cfg.mqtt_port);
-        ESP_LOGI(TAG, "=== System ready. Waiting for explicit unlock command. ===");
-        ESP_LOGI(TAG, "=======================================================");
+        /* Run heavy network init in its own task to avoid sys_evt stack overflow. */
+        xTaskCreate(network_init_task, "net_init", 8192, NULL, 5, NULL);
     }
 }
 
