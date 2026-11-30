@@ -353,9 +353,14 @@ static esp_err_t config_pin_policy_handler(httpd_req_t *req)
     if (ban_fail_n < 0) ban_fail_n = 0;
     if (ban_days < 0) ban_days = 0;
 
+    /* Missing field means "allow" for backward compatibility with old clients. */
+    int ban_allow_ota = 1;
+    json_get_int(buf, "ban_allow_ota", &ban_allow_ota);
+
     esp_err_t err = lock_config_save_pin_policy(
         (uint8_t)lock_fail_n, (uint32_t)lock_sec,
-        (uint8_t)ban_fail_n, (uint32_t)ban_days);
+        (uint8_t)ban_fail_n, (uint32_t)ban_days,
+        ban_allow_ota != 0);
 
     httpd_resp_set_type(req, "application/json");
     if (err == ESP_OK) {
@@ -751,10 +756,19 @@ static esp_err_t index_get_handler(httpd_req_t *req)
     snprintf(policy_val, sizeof(policy_val), "%u'></div>", (unsigned)g_lock_cfg.pin_ban_days);
     httpd_resp_send_chunk(req, policy_val, strlen(policy_val));
 
+    const char *p_sec_5b =
+        "<div class='form-grp'><label style='display:flex;align-items:center;gap:8px;'>"
+        "<input id='cfg_ban_allow_ota' type='checkbox' style='width:auto;'";
+    httpd_resp_send_chunk(req, p_sec_5b, strlen(p_sec_5b));
+    if (g_lock_cfg.pin_ban_allow_ota) {
+        httpd_resp_send_chunk(req, " checked", strlen(" checked"));
+    }
     const char *p_sec_6 =
+        ">长期禁用期间允许 OTA 升级 / 固件替换（默认允许）</label></div>"
         "<div class='tip' style='margin-bottom:12px;'>"
         "锁定/禁用截止时间写入设备 NVS，断电重启不会清除；到期自动恢复。"
-        "短锁定可用正确 PIN 解除；长期禁用须等到期（正确 PIN 也无法解除）。禁用阈值须大于短锁定阈值。</div>"
+        "短锁定可用正确 PIN 解除；长期禁用须等到期（正确 PIN 也无法解除）。禁用阈值须大于短锁定阈值。"
+        "关闭上方开关后，长期禁用期间 Web OTA 升级将被拒绝；物理串口擦除不受设备端控制。</div>"
         "<button class='btn' onclick='savePinPolicy()'>保存锁定策略</button>"
         "</div></div>";
     httpd_resp_send_chunk(req, p_sec_6, strlen(p_sec_6));
@@ -925,9 +939,10 @@ static esp_err_t index_get_handler(httpd_req_t *req)
         "  var b=document.getElementById('cfg_lock_sec').value;"
         "  var c=document.getElementById('cfg_ban_fail_n').value;"
         "  var d=document.getElementById('cfg_ban_days').value;"
+        "  var e=document.getElementById('cfg_ban_allow_ota').checked?1:0;"
         "  showToast('正在保存锁定策略...','info');"
         "  fetch('/config/pin_policy',{method:'POST',headers:{'Content-Type':'application/json'},"
-        "    body:JSON.stringify({lock_fail_n:+a,lock_sec:+b,ban_fail_n:+c,ban_days:+d})})"
+        "    body:JSON.stringify({lock_fail_n:+a,lock_sec:+b,ban_fail_n:+c,ban_days:+d,ban_allow_ota:e})})"
         "  .then(function(r){return r.json();}).then(function(d){"
         "    showToast(d.message||'锁定策略已保存',d.status==='ok'?'success':'error');"
         "    if(d.status==='ok')setTimeout(function(){location.reload();},1200);"
@@ -1341,6 +1356,23 @@ static esp_err_t update_post_handler(httpd_req_t *req)
         httpd_resp_sendstr(req, "未授权，请先登录控制台或携带 X-Auth-Password 请求头\n");
         return ESP_FAIL;
     }
+
+    /* Optional owner policy: refuse firmware replacement during a long ban.
+     * Reboot is NOT blocked - the ban state lives in NVS and survives it. */
+    if (lock_config_pin_is_banned() && !g_lock_cfg.pin_ban_allow_ota) {
+        char rem[160] = {0};
+        char msg[320] = {0};
+        lock_config_pin_message_ex(PIN_CHECK_BANNED, rem, sizeof(rem));
+        snprintf(msg, sizeof(msg),
+                 "设备处于长期禁用期，当前策略禁止 OTA 升级/固件替换。%s。"
+                 "如需升级，请登录 Web 后台「网络安全」页重新允许该选项。", rem);
+        ESP_LOGW(TAG, "OTA blocked: long ban active and firmware changes disabled by policy");
+        httpd_resp_set_status(req, "403 Forbidden");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, msg, HTTPD_RESP_USE_STRLEN);
+        return ESP_FAIL;
+    }
+
     esp_ota_handle_t update_handle = 0;
     const esp_partition_t *update_partition = esp_ota_get_next_update_partition(NULL);
 

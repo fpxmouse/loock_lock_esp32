@@ -19,6 +19,7 @@ typedef struct {
     uint32_t pin_lock_sec;     /* short lockout duration in seconds (default 60) */
     uint8_t  pin_ban_fail_n;   /* N consecutive wrong tries -> long ban, 0 = disabled (default 10) */
     uint32_t pin_ban_days;     /* long ban duration in days (default 3) */
+    bool     pin_ban_allow_ota; /* during long ban: allow Web OTA / firmware replacement (default true) */
 
     /* Persistent failure state (NVS, survives power loss) */
     uint32_t pin_fail_count;   /* consecutive wrong PIN count, cleared ONLY by correct PIN */
@@ -110,7 +111,12 @@ uint32_t lock_config_pin_lock_remaining(void);
 
 /* Save configurable brute-force policy. Values are range-clamped. */
 esp_err_t lock_config_save_pin_policy(uint8_t lock_fail_n, uint32_t lock_sec,
-                                      uint8_t ban_fail_n, uint32_t ban_days);
+                                      uint8_t ban_fail_n, uint32_t ban_days,
+                                      bool ban_allow_ota);
+
+/* True while a long ban is active (including pending-clock sentinel).
+ * Used to gate OTA / firmware replacement according to user policy. */
+bool lock_config_pin_is_banned(void);
 
 /* Human-readable one-line state for the Web UI, e.g. "错误 3 次 · 正常" or
  * "禁用中，剩余 2 天 3 小时"。Caller supplies the buffer. */

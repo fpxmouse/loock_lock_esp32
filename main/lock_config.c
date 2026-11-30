@@ -22,6 +22,7 @@ static const char *DEFAULT_UNLOCK_PIN = "123456";
 #define PIN_DEFAULT_LOCK_SEC      60
 #define PIN_DEFAULT_BAN_FAIL_N    10
 #define PIN_DEFAULT_BAN_DAYS      3
+#define PIN_DEFAULT_BAN_ALLOW_OTA 1  /* firmware upgrade allowed during long ban by default */
 #define PIN_MIN_VALID_EPOCH       1600000000LL  /* 2020-09-13, clock sanity check */
 #define PIN_PENDING_CLOCK         1             /* sentinel: lock set while clock unsynced */
 
@@ -128,6 +129,9 @@ esp_err_t lock_config_init(void)
         g_lock_cfg.pin_ban_fail_n = u8v;
         if (nvs_get_u32(handle, "pin_ban_days", &u32v) != ESP_OK || u32v == 0) u32v = PIN_DEFAULT_BAN_DAYS;
         g_lock_cfg.pin_ban_days = u32v;
+        uint8_t allow_ota = PIN_DEFAULT_BAN_ALLOW_OTA;
+        nvs_get_u8(handle, "ban_allow_ota", &allow_ota);  /* absent on older firmware -> default allow */
+        g_lock_cfg.pin_ban_allow_ota = (allow_ota != 0);
 
         /* Persistent failure state — survives reboot and power loss */
         uint32_t fail_cnt = 0;
@@ -152,6 +156,7 @@ esp_err_t lock_config_init(void)
         g_lock_cfg.pin_lock_sec = PIN_DEFAULT_LOCK_SEC;
         g_lock_cfg.pin_ban_fail_n = PIN_DEFAULT_BAN_FAIL_N;
         g_lock_cfg.pin_ban_days = PIN_DEFAULT_BAN_DAYS;
+        g_lock_cfg.pin_ban_allow_ota = (PIN_DEFAULT_BAN_ALLOW_OTA != 0);
         g_lock_cfg.pin_fail_count = 0;
         g_lock_cfg.pin_lock_until = 0;
         g_lock_cfg.pin_ban_until = 0;
@@ -470,7 +475,8 @@ static void pin_expire_elapsed(void)
 }
 
 esp_err_t lock_config_save_pin_policy(uint8_t lock_fail_n, uint32_t lock_sec,
-                                      uint8_t ban_fail_n, uint32_t ban_days)
+                                      uint8_t ban_fail_n, uint32_t ban_days,
+                                      bool ban_allow_ota)
 {
     if (lock_fail_n == 0) lock_fail_n = PIN_DEFAULT_LOCK_FAIL_N;
     if (lock_fail_n > 50) lock_fail_n = 50;
@@ -490,6 +496,7 @@ esp_err_t lock_config_save_pin_policy(uint8_t lock_fail_n, uint32_t lock_sec,
     if (err == ESP_OK) err = nvs_set_u32(h, "pin_lock_sec", lock_sec);
     if (err == ESP_OK) err = nvs_set_u8(h, "pin_ban_fail_n", ban_fail_n);
     if (err == ESP_OK) err = nvs_set_u32(h, "pin_ban_days", ban_days);
+    if (err == ESP_OK) err = nvs_set_u8(h, "ban_allow_ota", ban_allow_ota ? 1 : 0);
     if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
     if (err != ESP_OK) return err;
@@ -498,9 +505,18 @@ esp_err_t lock_config_save_pin_policy(uint8_t lock_fail_n, uint32_t lock_sec,
     g_lock_cfg.pin_lock_sec = lock_sec;
     g_lock_cfg.pin_ban_fail_n = ban_fail_n;
     g_lock_cfg.pin_ban_days = ban_days;
-    ESP_LOGI(TAG, "PIN policy saved: short lock %u tries/%u s, long ban %u tries/%u days",
-             (unsigned)lock_fail_n, (unsigned)lock_sec, (unsigned)ban_fail_n, (unsigned)ban_days);
+    g_lock_cfg.pin_ban_allow_ota = ban_allow_ota;
+    ESP_LOGI(TAG, "PIN policy saved: short lock %u tries/%u s, long ban %u tries/%u days, OTA during ban %s",
+             (unsigned)lock_fail_n, (unsigned)lock_sec, (unsigned)ban_fail_n, (unsigned)ban_days,
+             ban_allow_ota ? "allowed" : "blocked");
     return ESP_OK;
+}
+
+bool lock_config_pin_is_banned(void)
+{
+    pin_resolve_pending();
+    pin_expire_elapsed();
+    return (g_lock_cfg.pin_ban_until != 0);
 }
 
 uint32_t lock_config_pin_lock_remaining(void)

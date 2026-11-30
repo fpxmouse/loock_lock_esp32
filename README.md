@@ -49,6 +49,7 @@
      - **短锁定**可用正确 PIN（或重新设置 PIN）立即解除并把错误计数清零；**长期禁用必须等到期**，期间连正确 PIN 也被拒绝，且重设 PIN 不能绕过。锁定期间提交错误 PIN 不会增加计数、也不会延长锁定。
      - 若锁定发生时设备时钟尚未同步，会在时钟就绪后从那一刻起算完整时长（失败保险，不会因重启被绕过）。
      - 首页与「网络安全」页实时显示剩余锁定/禁用时间；MQTT `pin_status` 也带剩余时间。
+     - **长期禁用期间的固件维护开关**：默认允许 Web OTA 升级/固件替换；可在「网络安全」页关闭。关闭后，长期禁用期间 `/update` 一律返回 403，须先重新允许才能升级。**重启不在拦截范围**（禁用状态存 NVS，重启不会绕过）；物理串口 `esptool` 擦除不受设备端控制。
    - 校验失败原因通过 `<mqtt_topic>/pin_status` 主题发布，可在 HA 中创建提醒自动化。
 
 5. **无线双分区 OTA 固件升级**：
@@ -124,13 +125,13 @@ python3 token_extractor.py
 | `/` | `GET` | 选项卡式 Web 管理与 OTA 上传界面 | 浏览器直接打开 `http://<ESP32_IP>/` |
 | `/unlock` | `POST` | 触发开锁，**必须带 6 位 PIN**（JSON `{"pin":"123456"}`） | `curl -X POST http://<ESP32_IP>/unlock -H 'Content-Type: application/json' -d '{"pin":"<你的PIN>"}'` |
 | `/config/pin` | `POST` | 设置 6 位开锁 PIN（不可为 123456），同时清零错误计数与锁定 | JSON `{"pin":"583920"}` |
-| `/config/pin_policy` | `POST` | 配置错误锁定阈值与时长（持久化） | JSON `{"lock_fail_n":5,"lock_sec":60,"ban_fail_n":10,"ban_days":3}` |
+| `/config/pin_policy` | `POST` | 配置错误锁定阈值、时长与禁用期 OTA 开关（持久化） | JSON `{"lock_fail_n":5,"lock_sec":60,"ban_fail_n":10,"ban_days":3,"ban_allow_ota":1}`（`ban_allow_ota` 省略时按 `1` 处理） |
 | `/reboot` | `POST` | 重启 ESP32 设备 | `curl -X POST http://<ESP32_IP>/reboot` |
 | `/config/lock` | `POST` | 配置门锁 MAC、加密类型、PIN 与 LTMK | JSON 提交，PIN 仅在内存派生后销毁 |
 | `/config/mqtt` | `POST` | 配置 MQTT Broker、端口、主题、名称等 | 热重载，即时重新连接 Broker |
 | `/config/wifi` | `POST` | 配置 Wi-Fi SSID 与密码 | 保存后设备自动重启连接新网络 |
 | `/status` | `GET` | 获取当前设备系统与运行状态 JSON | `curl http://<ESP32_IP>/status` |
-| `/update` | `POST` | 无线 OTA 刷入固件二进制流 | `python3 ota.py <ESP32_IP>` |
+| `/update` | `POST` | 无线 OTA 刷入固件二进制流；若长期禁用且已关闭 OTA 开关，返回 403 | `python3 ota.py <ESP32_IP>` |
 
 ---
 
@@ -172,7 +173,8 @@ python3 token_extractor.py
 - **PIN 输错太多次会怎样？** 达到短锁定阈值（默认 5 次）锁定 60 秒；达到长期禁用阈值（默认 10 次）禁用 3 天。期间所有开锁入口均拒绝，且**重启/断电不会解除**——只有正确 PIN 或时间到期才恢复。
 - **短锁定被锁了但不想等？** 输入正确 PIN（或重设 PIN）即可立即清零。
 - **长期禁用能提前解除吗？** 不能，必须等满设定天数；期间正确 PIN 也被拒绝，重设 PIN 同样无法绕过。这是刻意设计，避免误操作后立刻又开门。
-- **能自己改阈值和时长吗？** 能。「网络安全」页 →「⏱️ PIN 错误锁定策略」，四项均可改；长期禁用阈值填 `0` 可关闭长期禁用。
+- **能自己改阈值和时长吗？** 能。「网络安全」页 →「⏱️ PIN 错误锁定策略」，四项数值均可改；长期禁用阈值填 `0` 可关闭长期禁用。
+- **长期禁用期间还能 OTA 升级吗？** 默认可以。若不希望被刷机绕过，在同一页取消勾选「长期禁用期间允许 OTA 升级 / 固件替换」并保存；此后禁用期内 `/update` 返回 403。被锁住时仍可登录 Web 后台把该开关改回允许来自救。物理串口 `esptool` 擦除设备端无法阻止，需靠物理接触控制。
 
 ---
 
