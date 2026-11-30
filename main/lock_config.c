@@ -592,14 +592,16 @@ void lock_config_pin_message_ex(pin_check_result_t result, char *buf, size_t buf
         case PIN_CHECK_LOCKED:
             if (rem > 0) {
                 snprintf(buf, buflen, "PIN 连续错误 %u 次，已锁定，剩余 %u 分 %u 秒（正确 PIN 可立即解除）",
-                         (unsigned)g_lock_cfg.pin_fail_count, rem / 60, rem % 60);
+                         (unsigned)g_lock_cfg.pin_fail_count,
+                         (unsigned)(rem / 60), (unsigned)(rem % 60));
                 return;
             }
             break;
         case PIN_CHECK_BANNED:
             if (rem > 0) {
                 snprintf(buf, buflen, "PIN 连续错误 %u 次，已禁用，剩余 %u 天 %u 小时（正确 PIN 可立即解除）",
-                         (unsigned)g_lock_cfg.pin_fail_count, rem / 86400, (rem % 86400) / 3600);
+                         (unsigned)g_lock_cfg.pin_fail_count,
+                         (unsigned)(rem / 86400), (unsigned)((rem % 86400) / 3600));
                 return;
             }
             break;
@@ -623,10 +625,12 @@ void lock_config_pin_state_summary(char *buf, size_t buflen)
         snprintf(buf, buflen, "锁定中 · 网关时钟未同步，剩余时间暂不可计算（重启不会清除）");
     } else if (g_lock_cfg.pin_ban_until != 0 && rem > 0) {
         snprintf(buf, buflen, "禁用中 · 剩余 %u 天 %u 小时 · 连续错误 %u 次",
-                 rem / 86400, (rem % 86400) / 3600, (unsigned)g_lock_cfg.pin_fail_count);
+                 (unsigned)(rem / 86400), (unsigned)((rem % 86400) / 3600),
+                 (unsigned)g_lock_cfg.pin_fail_count);
     } else if (g_lock_cfg.pin_lock_until != 0 && rem > 0) {
         snprintf(buf, buflen, "锁定中 · 剩余 %u 分 %u 秒 · 连续错误 %u 次",
-                 rem / 60, rem % 60, (unsigned)g_lock_cfg.pin_fail_count);
+                 (unsigned)(rem / 60), (unsigned)(rem % 60),
+                 (unsigned)g_lock_cfg.pin_fail_count);
     } else if (!g_lock_cfg.pin_custom) {
         snprintf(buf, buflen, "未设置 PIN · 所有开锁入口已禁用");
     } else {
