@@ -10,12 +10,12 @@
 
 | 文件 | 大小 | SHA256 |
 |---|---:|---|
-| `bootloader.bin` | 20,976 B | `ee14bc740774b36571d842678ea0238bac7d0fc9564ec5bb155171ace161984c` |
+| `bootloader.bin` | 20,976 B | `bfc77c1be26f9c7f857484905277a761035cabc444089659a159837a69d17a89` |
 | `partition-table.bin` | 3,072 B | `c7d595c07cf39d98f070c86debb819a239c9e45c291b62a926402e78b4f0659a` |
 | `ota_data_initial.bin` | 8,192 B | `7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f` |
-| `esp32_securitychip.bin` | 1,251,392 B | `f2038465093ad71c17328184b2f04e4752bec9cd3b5e067720125c65b90b3ca9` |
+| `esp32_securitychip.bin` | 1,257,072 B | `65f55982cc0cb442cb729539f512cd6600478414e6c07a14372aa5421ec270e3` |
 
-编译来源：GitHub Actions Run `46362412354`，源码 commit `cba5ea8` / 固件 commit `562d1c1`，IDF v5.4。
+编译来源：GitHub Actions Run `46373665904`，源码 commit `2928548` + `038ee890`（格式修复），IDF v5.4。此为**可配置持久化锁定策略版**。
 
 ## 烧录
 
@@ -63,9 +63,8 @@ HA 原生 Lock 实体已改为**只读状态** `binary_sensor`（点它不再开
 
 不含真实 MAC / LTMK；仅占位 `04:CD:15:AA:BB:CC` 与 `001122...ccddeeff`。密钥在烧录后经 Web 后台写入 NVS。
 
-## 实测验证（2026-11-30）
+## 实测验证
 
-- 烧录后自动连回原 Wi-Fi（`foxwifi`，IP `10.10.50.156`），Web HTTP 200。
-- 裸 `/unlock`（无 PIN）与错误 PIN `000000` 均返回 HTTP 403「尚未设置开锁 PIN…」。
-- 首页显示未设置 PIN 的红色警告。
-- 主固件回读 SHA256 与本地逐字节一致。
+**上一版（PIN 基础版 `f2038465`）**：已实机烧录并端到端验证——连回 `foxwifi`（IP `10.10.50.156`）、Web HTTP 200、裸 `/unlock` 与错误 PIN 返回 403、回读逐字节一致。
+
+**本版（持久化锁定策略版 `65f55982`）**：GitHub Actions 编译成功；字节级检查无真实 MAC/LTMK，新增 NVS 键 `pin_fail_cnt` / `pin_ban_until`、`/config/pin_policy` 端点与策略文案均已编入。**尚未烧录到设备**，等待用户确认。
