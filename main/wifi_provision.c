@@ -56,7 +56,10 @@ static void dns_task(void *arg)
     }
 
     ESP_LOGI(TAG, "DNS captive portal listening on UDP 53 -> %s", PROV_GATEWAY_STR);
-    uint8_t buf[512];
+    /* Static buffers: keep the large DNS packets off the task stack. */
+    static uint8_t s_dns_buf[512];
+    static uint8_t s_dns_resp[512];
+    uint8_t *buf = s_dns_buf;
     while (1) {
         struct sockaddr_in client;
         socklen_t clen = sizeof(client);
@@ -64,7 +67,7 @@ static void dns_task(void *arg)
         if (n < 12) continue;
 
         /* Only answer A queries; build a minimal A record response. */
-        uint8_t resp[512];
+        uint8_t *resp = s_dns_resp;
         memcpy(resp, buf, n);
         resp[2] = 0x81; resp[3] = 0x80;          /* QR=1, RD echoed, RA=1 */
         resp[4] = 0x00; resp[5] = 0x01;           /* QDCOUNT = 1 */
@@ -263,7 +266,7 @@ void wifi_provision_task(void *arg)
     ESP_LOGI(TAG, "=== AP SSID: LockBridge-XXXX / Pass: %s ===", PROV_AP_PASS);
 
     /* DNS task redirects all lookups to our gateway so phones pop the portal. */
-    xTaskCreate(dns_task, "prov_dns", 3072, NULL, 5, NULL);
+    xTaskCreate(dns_task, "prov_dns", 6144, NULL, 5, NULL);
 
     vTaskDelete(NULL); /* this function is called from a dedicated task */
 }
