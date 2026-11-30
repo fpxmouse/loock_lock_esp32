@@ -1,0 +1,5 @@
+esptool --port COM6 --baud 460800 write_flash -z \
+  0x0 bootloader.bin \
+  0x8000 partition-table.bin \
+  0xd000 ota_data_initial.bin \
+  0x20000 esp32_securitychip.bin

@@ -20,5 +20,8 @@ net_log.txt
 *.dump
 
 # Exception: prebuilt firmware artifacts committed for end users
+# Both the legacy (no-PIN) and PIN-verified firmware distributions are kept.
 !bin/*.bin
+!bin/pin/*.bin
+!bin/legacy/*.bin
 

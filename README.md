@@ -168,13 +168,19 @@ python3 token_extractor.py
 
 ## 预编译固件（免编译，直接烧录）
 
-不想安装 ESP-IDF 工具链？仓库 [`bin/`](bin/README.md) 目录提供由 GitHub Actions（IDF v5.4）自动编译的固件：
+不想安装 ESP-IDF 工具链？仓库 [`bin/`](bin/README.md) 目录提供由 GitHub Actions（IDF v5.4）自动编译的固件，**两个版本任选其一**：
 
-- 适用：**ESP32-S3 / 16MB Flash / 8MB PSRAM**（USB-Serial/JTAG 口）
-- 内含：`bootloader.bin`、`partition-table.bin`、`ota_data_initial.bin`、`esp32_securitychip.bin`
-- 已检查：**不含任何真实门锁 MAC / LTMK**，仅含源码占位默认值；密钥在烧录后自行通过 Web 后台填写
-- 烧录：见 [`bin/README.md`](bin/README.md) 的 esptool 命令（一条 `write_flash` 即可）
-- **首次配网**：固件内置 SoftAP 强制门户——未配置 Wi-Fi 时上电自动开热点 `LockBridge-XXXX`（密码 `12345678`），浏览器打开 `http://192.168.4.1/` 即可一次配置 Wi-Fi + 门锁 MAC + LTMK，重启后自动连家里网。详见 [`bin/README.md`](bin/README.md)。
+| 版本 | 目录 | 说明 | 推荐 |
+|---|---|---|---|
+| **PIN 二次验证版** | [`bin/pin/`](bin/pin/README.md) | 所有开锁入口需 6 位 PIN，HA 只读状态 + PIN 脚本 | ✅ **推荐** |
+| **无 PIN 经典版** | [`bin/legacy/`](bin/legacy/README.md) | 一键开锁，适合单人/不接 HA/回退 | 兼容备选 |
+
+- 适用：**ESP32-S3 / 16MB Flash / 8MB PSRAM**（USB-Serial/JTAG 口）；两版分区表一致，可直接互相覆盖，NVS 配置不丢。
+- 每版内含：`bootloader.bin`、`partition-table.bin`、`ota_data_initial.bin`、`esp32_securitychip.bin` 及 `flash_command.txt`。
+- 已检查：**两版均不含任何真实门锁 MAC / LTMK**，仅含源码占位默认值；密钥在烧录后自行通过 Web 后台填写。
+- **首次配网**：固件内置 SoftAP 强制门户——未配置 Wi-Fi 时上电自动开热点 `LockBridge-XXXX`（密码 `12345678`），浏览器打开 `http://192.168.4.1/` 即可一次配置 Wi-Fi + 门锁 MAC + LTMK，重启后自动连家里网。
+- **PIN 版额外一步**：登录 Web 后台 → 网络安全页设置 6 位 PIN（设置前拒绝一切开锁）。
+- 完整版本对比、SHA256、烧录命令、选择建议见 [`bin/README.md`](bin/README.md)。
 
 ---
 
