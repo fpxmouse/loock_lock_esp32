@@ -377,24 +377,30 @@ esp_err_t lock_config_save_unlock_pin(const char *new_pin)
     esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &handle);
     if (err != ESP_OK) return err;
 
+    bool ban_active = (g_lock_cfg.pin_ban_until != 0);
+
     err = nvs_set_str(handle, "unlock_pin", new_pin);
     if (err == ESP_OK) err = nvs_set_u8(handle, "pin_custom", 1);
-    /* Replacing the PIN also resets any active lockout/ban (owner recovery) */
-    if (err == ESP_OK) err = nvs_set_u32(handle, "pin_fail_cnt", 0);
+    /* A long ban is strict: changing the PIN must NOT bypass it. Only a short
+     * lockout and its failure counter are cleared when no ban is active. */
+    if (err == ESP_OK && !ban_active) err = nvs_set_u32(handle, "pin_fail_cnt", 0);
     if (err == ESP_OK) err = nvs_set_i64(handle, "pin_lock_until", 0);
-    if (err == ESP_OK) err = nvs_set_i64(handle, "pin_ban_until", 0);
+    if (err == ESP_OK && !ban_active) err = nvs_set_i64(handle, "pin_ban_until", 0);
     if (err == ESP_OK) err = nvs_commit(handle);
     nvs_close(handle);
     if (err != ESP_OK) return err;
 
     snprintf(g_lock_cfg.unlock_pin, sizeof(g_lock_cfg.unlock_pin), "%s", new_pin);
     g_lock_cfg.pin_custom = true;
-    g_lock_cfg.pin_fail_count = 0;
     g_lock_cfg.pin_lock_until = 0;
-    g_lock_cfg.pin_ban_until = 0;
+    if (!ban_active) {
+        g_lock_cfg.pin_fail_count = 0;
+        g_lock_cfg.pin_ban_until = 0;
+    }
 
     /* Never log the PIN itself */
-    ESP_LOGI(TAG, "Unlock PIN saved to NVS (custom=1), failure state cleared. PIN value is never logged.");
+    ESP_LOGI(TAG, "Unlock PIN saved to NVS (custom=1)%s. PIN value is never logged.",
+             ban_active ? ", long ban preserved" : ", failure state cleared");
     return ESP_OK;
 }
 
@@ -516,12 +522,15 @@ pin_check_result_t lock_config_check_pin(const char *pin)
     pin_resolve_pending();
     pin_expire_elapsed();
 
-    /* A restriction survives reboot. While it is active a wrong PIN is ignored
-     * (no counter increment, no extension); only the correct PIN clears it. */
-    if (g_lock_cfg.pin_lock_until != 0 || g_lock_cfg.pin_ban_until != 0) {
-        if (!pin_clock_ok()) return PIN_CHECK_NO_CLOCK;
-        if (g_lock_cfg.pin_ban_until != 0) return PIN_CHECK_BANNED;
-        return PIN_CHECK_LOCKED;
+    /* Restrictions survive reboot. A long ban is strict: every unlock attempt
+     * is refused until it expires, even with the correct PIN. A short lockout
+     * is a mild throttle: the correct PIN clears it immediately. */
+    bool banned = (g_lock_cfg.pin_ban_until != 0);
+    bool short_locked = (g_lock_cfg.pin_lock_until != 0);
+    if ((banned || short_locked) && !pin_clock_ok()) return PIN_CHECK_NO_CLOCK;
+    if (banned) {
+        ESP_LOGW(TAG, "Unlock attempt rejected: long ban active (correct PIN also refused)");
+        return PIN_CHECK_BANNED;
     }
 
     if (!g_lock_cfg.pin_custom) return PIN_CHECK_NOT_CONFIGURED;
@@ -539,6 +548,9 @@ pin_check_result_t lock_config_check_pin(const char *pin)
         pin_clear_state();
         return PIN_CHECK_OK;
     }
+
+    /* Wrong PIN during a short lockout: reject without incrementing or extending */
+    if (short_locked) return PIN_CHECK_LOCKED;
 
     g_lock_cfg.pin_fail_count++;
     bool use_clock = pin_clock_ok();
@@ -576,7 +588,7 @@ const char *lock_config_pin_message(pin_check_result_t result)
         case PIN_CHECK_NOT_CONFIGURED:  return "尚未设置开锁 PIN，请先在 Web 后台「网络安全」页设置 6 位数字 PIN（默认 123456 不可用于开锁）";
         case PIN_CHECK_WRONG:           return "开锁 PIN 错误";
         case PIN_CHECK_LOCKED:          return "PIN 连续错误次数过多，已临时锁定";
-        case PIN_CHECK_BANNED:          return "PIN 连续错误次数过多，设备已被长期禁用";
+        case PIN_CHECK_BANNED:          return "PIN 连续错误次数过多，设备已被长期禁用，须等待到期（正确 PIN 也无法解除）";
         case PIN_CHECK_MISSING:         return "缺少开锁 PIN，请在开锁命令中携带 PIN";
         case PIN_CHECK_NO_CLOCK:        return "网关时钟尚未同步，安全锁定状态仍有效，请稍后重试";
         default:                        return "PIN 验证失败";
@@ -599,7 +611,7 @@ void lock_config_pin_message_ex(pin_check_result_t result, char *buf, size_t buf
             break;
         case PIN_CHECK_BANNED:
             if (rem > 0) {
-                snprintf(buf, buflen, "PIN 连续错误 %u 次，已禁用，剩余 %u 天 %u 小时（正确 PIN 可立即解除）",
+                snprintf(buf, buflen, "PIN 连续错误 %u 次，已禁用，剩余 %u 天 %u 小时（正确 PIN 也无法解除，须等到期）",
                          (unsigned)g_lock_cfg.pin_fail_count,
                          (unsigned)(rem / 86400), (unsigned)((rem % 86400) / 3600));
                 return;
@@ -624,7 +636,7 @@ void lock_config_pin_state_summary(char *buf, size_t buflen)
     if (restricted && !pin_clock_ok()) {
         snprintf(buf, buflen, "锁定中 · 网关时钟未同步，剩余时间暂不可计算（重启不会清除）");
     } else if (g_lock_cfg.pin_ban_until != 0 && rem > 0) {
-        snprintf(buf, buflen, "禁用中 · 剩余 %u 天 %u 小时 · 连续错误 %u 次",
+        snprintf(buf, buflen, "禁用中 · 剩余 %u 天 %u 小时 · 连续错误 %u 次 · 须等到期",
                  (unsigned)(rem / 86400), (unsigned)((rem % 86400) / 3600),
                  (unsigned)g_lock_cfg.pin_fail_count);
     } else if (g_lock_cfg.pin_lock_until != 0 && rem > 0) {
