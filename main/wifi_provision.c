@@ -16,6 +16,10 @@
 
 static const char *TAG = "WIFI_PROV";
 
+#ifndef MIN
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#endif
+
 #define PROV_AP_PASS        "12345678"
 #define PROV_GATEWAY_IP     0xC0A80401   /* 192.168.4.1 (network order friendly) */
 #define PROV_GATEWAY_STR    "192.168.4.1"

@@ -44,11 +44,21 @@ esptool --port COM6 --baud 460800 write_flash -z \
 
 加载 `bin/bootloader.bin`(0x0)、`partition-table.bin`(0x8000)、`ota_data_initial.bin`(0xd000)、`esp32_securitychip.bin`(0x20000)。
 
-### 烧录后
+### 烧录后：首次配网（SoftAP 强制门户）
 
-1. 打开串口监控（波特率 115200）确认启动日志，或直接访问 ESP32 的 Web 后台。
-2. 首次使用需先配置 Wi-Fi（Web 后台「网络」页），再在「门锁」页填写门锁 MAC 与 LTMK。
-3. 若之前刷过其他固件，建议先 `esptool --port COM6 erase_flash` 清空再烧录，避免 NVS 残留配置冲突。
+本固件带**首次配网热点**。芯片未配置 Wi-Fi 时，上电会自动开启热点，无需预先知道 IP：
+
+1. 用手机/电脑连接 Wi-Fi 热点 **`LockBridge-XXXX`**（XXXX 为芯片 MAC 末两位），密码 **`12345678`**。
+   - 手机通常会自动弹出配网页；若未弹出，手动浏览器打开 **`http://192.168.4.1/`**。
+2. 在配网页填入：
+   - **Wi-Fi 名称 / 密码**：你家 **2.4GHz** 网络（ESP32 不支持 5GHz）；
+   - **门锁 MAC**：如 `04:CD:15:AA:BB:CC`（可留空，稍后再填）；
+   - **门锁 LTMK**：64 位 Hex（可留空，稍后到后台填）。
+3. 点「保存并重启」。设备重启后自动连接家里 Wi-Fi，回到正常 STA 模式。
+
+连接成功后，从路由器管理页找到 ESP32 的 IP，浏览器访问 `http://<ESP32_IP>/` 进入完整 Web 后台（默认登录密码 `admin`），可随时修改 Wi-Fi、门锁、MQTT 配置或 OTA 升级。
+
+> 说明：配网信息保存在 ESP32 的 NVS 中，不在本固件二进制内。若之前刷过其他固件，建议先 `esptool --port COM6 erase_flash` 清空再烧录，避免 NVS 残留冲突。
 
 ## 重新编译
 
