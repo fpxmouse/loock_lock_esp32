@@ -1,4 +1,5 @@
 #include <string.h>
+#include <stdio.h>
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "esp_wifi.h"
@@ -11,6 +12,7 @@
 #include "mqtt_handler.h"
 #include "net_log.h"
 #include "ota_server.h"
+#include "wifi_provision.h"
 #include "esp_sntp.h"
 
 static const char *TAG = "APP_MAIN";
@@ -84,9 +86,8 @@ void app_main(void)
     /* 5. TCP/IP and Event Loop init */
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_create_default_wifi_sta();
 
-    /* 6. Wi-Fi init in STA mode with configured SSID & Password */
+    /* 6. Wi-Fi init: SoftAP provisioning if unconfigured, else STA mode */
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 
@@ -102,6 +103,37 @@ void app_main(void)
                                                         &wifi_event_handler,
                                                         NULL,
                                                         &instance_got_ip));
+
+    if (wifi_provision_needed()) {
+        /* ---- Unconfigured: open SoftAP captive portal for first-time setup ---- */
+        ESP_LOGI(TAG, "Wi-Fi not configured. Starting SoftAP provisioning mode...");
+        esp_netif_create_default_wifi_ap();
+
+        wifi_config_t ap_config = {0};
+        /* SSID = LockBridge-XXXX (last 4 hex chars of MAC) */
+        uint8_t mac[6] = {0};
+        esp_wifi_get_mac(WIFI_IF_STA, mac);
+        snprintf((char *)ap_config.ap.ssid, sizeof(ap_config.ap.ssid),
+                 "LockBridge-%02X%02X", mac[4], mac[5]);
+        strlcpy((char *)ap_config.ap.password, "12345678", sizeof(ap_config.ap.password));
+        ap_config.ap.ssid_len = strlen((char *)ap_config.ap.ssid);
+        ap_config.ap.channel = 1;
+        ap_config.ap.authmode = WIFI_AUTH_WPA_WPA2_PSK;
+        ap_config.ap.max_connection = 4;
+        ap_config.ap.beacon_interval = 100;
+
+        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_config));
+        ESP_ERROR_CHECK(esp_wifi_start());
+
+        /* Run the provisioning portal in its own task (it self-deletes). */
+        xTaskCreate(wifi_provision_task, "wifi_prov", 8192, NULL, 5, NULL);
+        ESP_LOGI(TAG, "Provisioning AP started. Connect and open http://192.168.4.1/");
+        return;
+    }
+
+    /* ---- Configured: normal STA mode ---- */
+    esp_netif_create_default_wifi_sta();
 
     wifi_config_t wifi_config = {0};
     strlcpy((char *)wifi_config.sta.ssid, g_lock_cfg.wifi_ssid, sizeof(wifi_config.sta.ssid));
