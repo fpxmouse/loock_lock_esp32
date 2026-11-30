@@ -754,7 +754,7 @@ static esp_err_t index_get_handler(httpd_req_t *req)
     const char *p_sec_6 =
         "<div class='tip' style='margin-bottom:12px;'>"
         "锁定/禁用截止时间写入设备 NVS，断电重启不会清除；到期自动恢复。"
-        "输入正确 PIN 可立即解除并清零。禁用阈值须大于短锁定阈值。</div>"
+        "短锁定可用正确 PIN 解除；长期禁用须等到期（正确 PIN 也无法解除）。禁用阈值须大于短锁定阈值。</div>"
         "<button class='btn' onclick='savePinPolicy()'>保存锁定策略</button>"
         "</div></div>";
     httpd_resp_send_chunk(req, p_sec_6, strlen(p_sec_6));
