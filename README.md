@@ -120,6 +120,17 @@ python3 token_extractor.py
 
 ---
 
+## 预编译固件（免编译，直接烧录）
+
+不想安装 ESP-IDF 工具链？仓库 [`bin/`](bin/README.md) 目录提供由 GitHub Actions（IDF v5.4）自动编译的固件：
+
+- 适用：**ESP32-S3 / 16MB Flash / 8MB PSRAM**（USB-Serial/JTAG 口）
+- 内含：`bootloader.bin`、`partition-table.bin`、`ota_data_initial.bin`、`esp32_securitychip.bin`
+- 已检查：**不含任何真实门锁 MAC / LTMK**，仅含源码占位默认值；密钥在烧录后自行通过 Web 后台填写
+- 烧录：见 [`bin/README.md`](bin/README.md) 的 esptool 命令（一条 `write_flash` 即可）
+
+---
+
 ## 命令行 OTA 升级使用方式
 
 代码编译与升级完全支持无线操作：

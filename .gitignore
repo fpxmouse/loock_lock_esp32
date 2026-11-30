@@ -19,3 +19,6 @@ net_log.txt
 *.bin
 *.dump
 
+# Exception: prebuilt firmware artifacts committed for end users
+!bin/*.bin
+
