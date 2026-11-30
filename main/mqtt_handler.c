@@ -306,9 +306,11 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
                     mqtt_handler_publish_state("UNLOCKING");
                     miot_ble_trigger_action(BLE_ACTION_UNLOCK, 0);
                 } else {
-                    ESP_LOGW(TAG, "Unlock rejected: %s", lock_config_pin_message(pr));
+                    char pin_msg[256] = {0};
+                    lock_config_pin_message_ex(pr, pin_msg, sizeof(pin_msg));
+                    ESP_LOGW(TAG, "Unlock rejected: %s", pin_msg);
                     esp_mqtt_client_publish(s_mqtt_client, s_topic_pin_status,
-                                            lock_config_pin_message(pr), 0, 1, 0);
+                                            pin_msg, 0, 1, 0);
                     /* Keep state LOCKED and announce denial */
                     esp_mqtt_client_publish(s_mqtt_client, s_topic_state, "LOCKED", 0, 1, 1);
                 }

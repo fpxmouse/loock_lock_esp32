@@ -13,6 +13,18 @@ typedef struct {
     char web_pass[33];        /* Web UI login password (default "admin") */
     char unlock_pin[9];       /* 6-digit unlock PIN, second factor for ALL unlock paths */
     bool pin_custom;          /* true only after user replaces the default PIN */
+
+    /* Configurable PIN brute-force policy (persisted in NVS) */
+    uint8_t  pin_lock_fail_n;  /* N consecutive wrong tries -> short lockout (default 5) */
+    uint32_t pin_lock_sec;     /* short lockout duration in seconds (default 60) */
+    uint8_t  pin_ban_fail_n;   /* N consecutive wrong tries -> long ban, 0 = disabled (default 10) */
+    uint32_t pin_ban_days;     /* long ban duration in days (default 3) */
+
+    /* Persistent failure state (NVS, survives power loss) */
+    uint32_t pin_fail_count;   /* consecutive wrong PIN count, cleared ONLY by correct PIN */
+    int64_t  pin_lock_until;   /* epoch seconds of short-lock expiry; 0 = none, 1 = pending (no clock) */
+    int64_t  pin_ban_until;    /* epoch seconds of long-ban expiry; 0 = none, 1 = pending (no clock) */
+
     char mqtt_broker[64];     /* e.g. "192.168.1.100" */
     uint16_t mqtt_port;       /* e.g. 1883 */
     char mqtt_user[32];       /* e.g. "mqtt_user" */
@@ -70,15 +82,36 @@ typedef enum {
     PIN_CHECK_OK = 0,
     PIN_CHECK_NOT_CONFIGURED,  /* still default PIN, must be changed first */
     PIN_CHECK_WRONG,
-    PIN_CHECK_LOCKED,          /* too many failures, temporarily locked */
+    PIN_CHECK_LOCKED,          /* short lockout active (N wrong tries) */
+    PIN_CHECK_BANNED,          /* long ban active (N wrong tries, several days) */
     PIN_CHECK_MISSING,         /* no PIN supplied in command */
+    PIN_CHECK_NO_CLOCK,        /* restriction active but gateway clock not synced yet */
 } pin_check_result_t;
 
-/* Verify a PIN for unlock. Enforces failure lockout in RAM (5 tries / 60s). */
+/* Verify a PIN for unlock.
+ *
+ * Policy and failure state are stored in NVS, so lockouts survive reboot/power
+ * loss. Only a correct PIN clears the failure counter and any active restriction.
+ * A wrong PIN submitted while a restriction is active is rejected without
+ * incrementing the counter or extending the restriction.
+ */
 pin_check_result_t lock_config_check_pin(const char *pin);
 
-/* Human-readable message for a PIN result code */
+/* Human-readable message for a PIN result code (static, no remaining time) */
 const char *lock_config_pin_message(pin_check_result_t result);
 
-/* Remaining lockout seconds (0 if not locked) */
+/* Human-readable message including remaining time for LOCKED/BANNED states.
+ * Caller supplies the buffer (at least 160 bytes recommended). */
+void lock_config_pin_message_ex(pin_check_result_t result, char *buf, size_t buflen);
+
+/* Remaining restriction seconds (max of short lock and long ban, 0 if none).
+ * Returns 0 when clock is not synced; use PIN_CHECK_NO_CLOCK messaging then. */
 uint32_t lock_config_pin_lock_remaining(void);
+
+/* Save configurable brute-force policy. Values are range-clamped. */
+esp_err_t lock_config_save_pin_policy(uint8_t lock_fail_n, uint32_t lock_sec,
+                                      uint8_t ban_fail_n, uint32_t ban_days);
+
+/* Human-readable one-line state for the Web UI, e.g. "错误 3 次 · 正常" or
+ * "禁用中，剩余 2 天 3 小时"。Caller supplies the buffer. */
+void lock_config_pin_state_summary(char *buf, size_t buflen);

@@ -324,6 +324,48 @@ static esp_err_t config_pin_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* POST /config/pin_policy - Configure PIN failure lockout / ban thresholds */
+static esp_err_t config_pin_policy_handler(httpd_req_t *req)
+{
+    if (!is_authenticated(req)) {
+        return send_unauthorized(req);
+    }
+    char buf[256] = {0};
+    int ret = httpd_req_recv(req, buf, MIN(req->content_len, sizeof(buf) - 1));
+    if (ret <= 0) {
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"status\":\"error\",\"message\":\"请求为空\"}");
+        return ESP_OK;
+    }
+    buf[ret] = '\0';
+
+    int lock_fail_n = 0, lock_sec = 0, ban_fail_n = 0, ban_days = 0;
+    if (!json_get_int(buf, "lock_fail_n", &lock_fail_n) ||
+        !json_get_int(buf, "lock_sec", &lock_sec) ||
+        !json_get_int(buf, "ban_fail_n", &ban_fail_n) ||
+        !json_get_int(buf, "ban_days", &ban_days)) {
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"status\":\"error\",\"message\":\"策略参数不完整\"}");
+        return ESP_OK;
+    }
+    if (lock_fail_n < 0) lock_fail_n = 0;
+    if (lock_sec < 0) lock_sec = 0;
+    if (ban_fail_n < 0) ban_fail_n = 0;
+    if (ban_days < 0) ban_days = 0;
+
+    esp_err_t err = lock_config_save_pin_policy(
+        (uint8_t)lock_fail_n, (uint32_t)lock_sec,
+        (uint8_t)ban_fail_n, (uint32_t)ban_days);
+
+    httpd_resp_set_type(req, "application/json");
+    if (err == ESP_OK) {
+        httpd_resp_sendstr(req, "{\"status\":\"ok\",\"message\":\"锁定策略已保存，断电后依然生效。\"}");
+    } else {
+        httpd_resp_sendstr(req, "{\"status\":\"error\",\"message\":\"保存失败，请重试\"}");
+    }
+    return ESP_OK;
+}
+
 /* GET / - Web UI using compact tabbed layout and chunked responses */
 static esp_err_t index_get_handler(httpd_req_t *req)
 {
@@ -494,12 +536,18 @@ static esp_err_t index_get_handler(httpd_req_t *req)
         g_lock_cfg.mac[0] ? g_lock_cfg.mac : "未配置");
     httpd_resp_send_chunk(req, c_buf, strlen(c_buf));
 
-    if (!g_lock_cfg.pin_custom) {
-        const char *pin_warn =
-            "<div class='tip' style='margin:0 0 14px;color:#f53f3f;background:#ffece8;padding:12px 14px;'>"
-            "⚠️ 安全提示：尚未设置开锁 PIN，当前所有开锁入口已被禁用。"
-            "请在「网络安全」页设置一个 6 位数字 PIN 后才能开锁。</div>";
-        httpd_resp_send_chunk(req, pin_warn, strlen(pin_warn));
+    {
+        char pin_state_buf[200] = {0};
+        char pin_banner[400] = {0};
+        lock_config_pin_state_summary(pin_state_buf, sizeof(pin_state_buf));
+        bool pin_blocked = (g_lock_cfg.pin_lock_until != 0 || g_lock_cfg.pin_ban_until != 0);
+        const char *banner_style = (pin_blocked || !g_lock_cfg.pin_custom)
+            ? "color:#f53f3f;background:#ffece8;"
+            : "color:#0a8426;background:#e8ffea;";
+        snprintf(pin_banner, sizeof(pin_banner),
+                 "<div class='tip' style='margin:0 0 14px;padding:12px 14px;%s'>🔐 PIN 状态：%s</div>",
+                 banner_style, pin_state_buf);
+        httpd_resp_send_chunk(req, pin_banner, strlen(pin_banner));
     }
 
     const char *p_ctrl_2 =
@@ -648,17 +696,68 @@ static esp_err_t index_get_handler(httpd_req_t *req)
         "</div>";
     httpd_resp_send_chunk(req, p_sec_1, strlen(p_sec_1));
 
-    const char *pin_status_html = g_lock_cfg.pin_custom
-        ? "<div class='tip' style='margin-bottom:12px;'>✅ 已设置自定义 PIN。PIN 仅保存在设备 NVS 中，不在网页或日志显示。</div>"
-        : "<div class='tip' style='margin-bottom:12px;color:#f53f3f;'>⚠️ 尚未设置开锁 PIN。当前所有开锁操作均被拒绝，请立即设置一个 6 位数字 PIN（不可为 123456）。</div>";
-    httpd_resp_send_chunk(req, pin_status_html, strlen(pin_status_html));
+    {
+        char pin_state_buf[200] = {0};
+        char pin_status_html[420] = {0};
+        lock_config_pin_state_summary(pin_state_buf, sizeof(pin_state_buf));
+        snprintf(pin_status_html, sizeof(pin_status_html),
+                 "<div class='tip' style='margin-bottom:12px;'>🔐 当前状态：%s<br>PIN 仅保存在设备 NVS 中，不在网页或日志显示。</div>",
+                 pin_state_buf);
+        httpd_resp_send_chunk(req, pin_status_html, strlen(pin_status_html));
+    }
 
     const char *p_sec_2 =
         "<div class='form-grp'><label>新开锁 PIN (6 位数字):</label>"
         "<input id='cfg_unlock_pin' type='password' inputmode='numeric' maxlength='6' placeholder='例如 583920 (请勿使用 123456)'></div>"
         "<button class='btn' onclick='saveUnlockPin()'>设置开锁 PIN</button>"
-        "</div></div>";
+        "</div>"
+        "<div class='card'>"
+        "<div class='card-header'>"
+        "<div class='card-title'>⏱️ PIN 错误锁定策略</div>"
+        "<div class='card-desc'>连续错误达到阈值即锁定；跨断电生效，只有正确 PIN 能清零</div>"
+        "</div>"
+        "<div class='form-grp'><label>短锁定：连续错误次数</label>"
+        "<input id='cfg_lock_fail_n' type='number' min='1' max='50' value='";
     httpd_resp_send_chunk(req, p_sec_2, strlen(p_sec_2));
+
+    char policy_val[24] = {0};
+    snprintf(policy_val, sizeof(policy_val), "%u", (unsigned)g_lock_cfg.pin_lock_fail_n);
+    httpd_resp_send_chunk(req, policy_val, strlen(policy_val));
+
+    const char *p_sec_3 =
+        "<'></div>"
+        "<div class='form-grp'><label>短锁定时长（秒）</label>"
+        "<input id='cfg_lock_sec' type='number' min='10' max='604800' value='";
+    httpd_resp_send_chunk(req, p_sec_3, strlen(p_sec_3));
+
+    snprintf(policy_val, sizeof(policy_val), "%u", (unsigned)g_lock_cfg.pin_lock_sec);
+    httpd_resp_send_chunk(req, policy_val, strlen(policy_val));
+
+    const char *p_sec_4 =
+        "<'></div>"
+        "<div class='form-grp'><label>长期禁用：连续错误次数（0=关闭）</label>"
+        "<input id='cfg_ban_fail_n' type='number' min='0' max='100' value='";
+    httpd_resp_send_chunk(req, p_sec_4, strlen(p_sec_4));
+
+    snprintf(policy_val, sizeof(policy_val), "%u", (unsigned)g_lock_cfg.pin_ban_fail_n);
+    httpd_resp_send_chunk(req, policy_val, strlen(policy_val));
+
+    const char *p_sec_5 =
+        "<'></div>"
+        "<div class='form-grp'><label>长期禁用天数</label>"
+        "<input id='cfg_ban_days' type='number' min='1' max='365' value='";
+    httpd_resp_send_chunk(req, p_sec_5, strlen(p_sec_5));
+
+    snprintf(policy_val, sizeof(policy_val), "%u'></div>", (unsigned)g_lock_cfg.pin_ban_days);
+    httpd_resp_send_chunk(req, policy_val, strlen(policy_val));
+
+    const char *p_sec_6 =
+        "<div class='tip' style='margin-bottom:12px;'>"
+        "锁定/禁用截止时间写入设备 NVS，断电重启不会清除；到期自动恢复。"
+        "输入正确 PIN 可立即解除并清零。禁用阈值须大于短锁定阈值。</div>"
+        "<button class='btn' onclick='savePinPolicy()'>保存锁定策略</button>"
+        "</div></div>";
+    httpd_resp_send_chunk(req, p_sec_6, strlen(p_sec_6));
 
     /* Panel 5: Maintenance & JavaScript */
     const char *part5 =
@@ -821,6 +920,19 @@ static esp_err_t index_get_handler(httpd_req_t *req)
         "      setTimeout(function(){location.reload();},1500);}"
         "  }).catch(function(e){showToast('保存失败: '+e,'error');});"
         "}"
+        "function savePinPolicy(){"
+        "  var a=document.getElementById('cfg_lock_fail_n').value;"
+        "  var b=document.getElementById('cfg_lock_sec').value;"
+        "  var c=document.getElementById('cfg_ban_fail_n').value;"
+        "  var d=document.getElementById('cfg_ban_days').value;"
+        "  showToast('正在保存锁定策略...','info');"
+        "  fetch('/config/pin_policy',{method:'POST',headers:{'Content-Type':'application/json'},"
+        "    body:JSON.stringify({lock_fail_n:+a,lock_sec:+b,ban_fail_n:+c,ban_days:+d})})"
+        "  .then(function(r){return r.json();}).then(function(d){"
+        "    showToast(d.message||'锁定策略已保存',d.status==='ok'?'success':'error');"
+        "    if(d.status==='ok')setTimeout(function(){location.reload();},1200);"
+        "  }).catch(function(e){showToast('保存失败: '+e,'error');});"
+        "}"
         "function startOta(){"
         "  var f=document.getElementById('firmware').files[0];"
         "  if(!f){showToast('请先选择固件镜像 (.bin) 文件','error');return;}"
@@ -906,10 +1018,12 @@ static esp_err_t unlock_post_handler(httpd_req_t *req)
 
     pin_check_result_t pr = lock_config_check_pin(pin);
     if (pr != PIN_CHECK_OK) {
-        ESP_LOGW(TAG, "Web /unlock rejected: %s", lock_config_pin_message(pr));
-        char resp[320];
+        char pin_msg[256] = {0};
+        lock_config_pin_message_ex(pr, pin_msg, sizeof(pin_msg));
+        ESP_LOGW(TAG, "Web /unlock rejected: %s", pin_msg);
+        char resp[400];
         snprintf(resp, sizeof(resp),
-                 "{\"status\":\"error\",\"message\":\"%s\"}", lock_config_pin_message(pr));
+                 "{\"status\":\"error\",\"message\":\"%s\"}", pin_msg);
         httpd_resp_set_status(req, "403 Forbidden");
         httpd_resp_set_type(req, "application/json");
         httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
@@ -1358,6 +1472,13 @@ esp_err_t ota_server_start(void)
         .handler = config_pin_handler,
     };
     httpd_register_uri_handler(s_server, &cfg_pin_uri);
+
+    httpd_uri_t cfg_pin_policy_uri = {
+        .uri = "/config/pin_policy",
+        .method = HTTP_POST,
+        .handler = config_pin_policy_handler,
+    };
+    httpd_register_uri_handler(s_server, &cfg_pin_policy_uri);
 
     httpd_uri_t index_uri = {
         .uri = "/",

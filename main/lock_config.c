@@ -1,6 +1,7 @@
 #include "lock_config.h"
 #include <string.h>
 #include <stdio.h>
+#include <time.h>
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "nvs.h"
@@ -15,9 +16,14 @@ static const char *NVS_NS = "lock_cfg";
 static const char *DEFAULT_IV_HEX = "7aa4c68c590d4031b980d98b41023800";
 static const char *DEFAULT_UNLOCK_PIN = "123456";
 
-/* PIN brute-force protection: RAM only, resets on reboot (no flash wear) */
-static uint8_t s_pin_failures = 0;
-static uint32_t s_pin_lock_until_tick = 0;  /* tick count when lockout expires */
+/* PIN brute-force policy defaults. All values are user-configurable via Web UI
+ * and persisted in NVS together with the failure state. */
+#define PIN_DEFAULT_LOCK_FAIL_N   5
+#define PIN_DEFAULT_LOCK_SEC      60
+#define PIN_DEFAULT_BAN_FAIL_N    10
+#define PIN_DEFAULT_BAN_DAYS      3
+#define PIN_MIN_VALID_EPOCH       1600000000LL  /* 2020-09-13, clock sanity check */
+#define PIN_PENDING_CLOCK         1             /* sentinel: lock set while clock unsynced */
 
 lock_config_t g_lock_cfg = {0};
 lock_live_state_t g_lock_state = {
@@ -111,6 +117,29 @@ esp_err_t lock_config_init(void)
         nvs_get_u8(handle, "pin_custom", &pin_custom);
         g_lock_cfg.pin_custom = (pin_custom == 1 && strlen(g_lock_cfg.unlock_pin) == 6);
 
+        /* Brute-force policy (persisted; defaults applied when absent) */
+        uint8_t u8v = 0;
+        uint32_t u32v = 0;
+        if (nvs_get_u8(handle, "pin_lock_fail_n", &u8v) != ESP_OK || u8v == 0) u8v = PIN_DEFAULT_LOCK_FAIL_N;
+        g_lock_cfg.pin_lock_fail_n = u8v;
+        if (nvs_get_u32(handle, "pin_lock_sec", &u32v) != ESP_OK || u32v == 0) u32v = PIN_DEFAULT_LOCK_SEC;
+        g_lock_cfg.pin_lock_sec = u32v;
+        if (nvs_get_u8(handle, "pin_ban_fail_n", &u8v) != ESP_OK) u8v = PIN_DEFAULT_BAN_FAIL_N;
+        g_lock_cfg.pin_ban_fail_n = u8v;
+        if (nvs_get_u32(handle, "pin_ban_days", &u32v) != ESP_OK || u32v == 0) u32v = PIN_DEFAULT_BAN_DAYS;
+        g_lock_cfg.pin_ban_days = u32v;
+
+        /* Persistent failure state — survives reboot and power loss */
+        uint32_t fail_cnt = 0;
+        nvs_get_u32(handle, "pin_fail_cnt", &fail_cnt);
+        g_lock_cfg.pin_fail_count = fail_cnt;
+        int64_t until = 0;
+        if (nvs_get_i64(handle, "pin_lock_until", &until) != ESP_OK) until = 0;
+        g_lock_cfg.pin_lock_until = until;
+        until = 0;
+        if (nvs_get_i64(handle, "pin_ban_until", &until) != ESP_OK) until = 0;
+        g_lock_cfg.pin_ban_until = until;
+
         nvs_close(handle);
     } else {
         /* Fallback if NVS read failed */
@@ -119,6 +148,13 @@ esp_err_t lock_config_init(void)
         snprintf(g_lock_cfg.unlock_pin, sizeof(g_lock_cfg.unlock_pin), "%s", DEFAULT_UNLOCK_PIN);
         g_lock_cfg.pin_custom = false;
         g_lock_cfg.is_configured = false;
+        g_lock_cfg.pin_lock_fail_n = PIN_DEFAULT_LOCK_FAIL_N;
+        g_lock_cfg.pin_lock_sec = PIN_DEFAULT_LOCK_SEC;
+        g_lock_cfg.pin_ban_fail_n = PIN_DEFAULT_BAN_FAIL_N;
+        g_lock_cfg.pin_ban_days = PIN_DEFAULT_BAN_DAYS;
+        g_lock_cfg.pin_fail_count = 0;
+        g_lock_cfg.pin_lock_until = 0;
+        g_lock_cfg.pin_ban_until = 0;
     }
     if (g_lock_cfg.unlock_pin[0] == '\0') {
         snprintf(g_lock_cfg.unlock_pin, sizeof(g_lock_cfg.unlock_pin), "%s", DEFAULT_UNLOCK_PIN);
@@ -343,43 +379,153 @@ esp_err_t lock_config_save_unlock_pin(const char *new_pin)
 
     err = nvs_set_str(handle, "unlock_pin", new_pin);
     if (err == ESP_OK) err = nvs_set_u8(handle, "pin_custom", 1);
+    /* Replacing the PIN also resets any active lockout/ban (owner recovery) */
+    if (err == ESP_OK) err = nvs_set_u32(handle, "pin_fail_cnt", 0);
+    if (err == ESP_OK) err = nvs_set_i64(handle, "pin_lock_until", 0);
+    if (err == ESP_OK) err = nvs_set_i64(handle, "pin_ban_until", 0);
     if (err == ESP_OK) err = nvs_commit(handle);
     nvs_close(handle);
     if (err != ESP_OK) return err;
 
     snprintf(g_lock_cfg.unlock_pin, sizeof(g_lock_cfg.unlock_pin), "%s", new_pin);
     g_lock_cfg.pin_custom = true;
-    s_pin_failures = 0;
-    s_pin_lock_until_tick = 0;
+    g_lock_cfg.pin_fail_count = 0;
+    g_lock_cfg.pin_lock_until = 0;
+    g_lock_cfg.pin_ban_until = 0;
 
     /* Never log the PIN itself */
-    ESP_LOGI(TAG, "Unlock PIN saved to NVS (custom=1). PIN value is never logged.");
+    ESP_LOGI(TAG, "Unlock PIN saved to NVS (custom=1), failure state cleared. PIN value is never logged.");
+    return ESP_OK;
+}
+
+/* ---------- Persistent lockout / ban state ---------- */
+
+static bool pin_clock_ok(void)
+{
+    return (int64_t)time(NULL) >= PIN_MIN_VALID_EPOCH;
+}
+
+static void pin_persist_state(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_u32(h, "pin_fail_cnt", g_lock_cfg.pin_fail_count);
+    nvs_set_i64(h, "pin_lock_until", g_lock_cfg.pin_lock_until);
+    nvs_set_i64(h, "pin_ban_until", g_lock_cfg.pin_ban_until);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+/* Correct PIN (or PIN replacement) is the ONLY way to clear the failure state. */
+static void pin_clear_state(void)
+{
+    g_lock_cfg.pin_fail_count = 0;
+    g_lock_cfg.pin_lock_until = 0;
+    g_lock_cfg.pin_ban_until = 0;
+    pin_persist_state();
+}
+
+/* If a restriction was set while SNTP was not ready, start its full duration
+ * from the moment the clock becomes valid. Fails safe (stays locked) instead of
+ * silently expiring on reboot. */
+static void pin_resolve_pending(void)
+{
+    if (!pin_clock_ok()) return;
+    int64_t now = (int64_t)time(NULL);
+    bool changed = false;
+    if (g_lock_cfg.pin_lock_until == PIN_PENDING_CLOCK) {
+        g_lock_cfg.pin_lock_until = now + (int64_t)g_lock_cfg.pin_lock_sec;
+        changed = true;
+    }
+    if (g_lock_cfg.pin_ban_until == PIN_PENDING_CLOCK) {
+        g_lock_cfg.pin_ban_until = now + (int64_t)g_lock_cfg.pin_ban_days * 86400;
+        changed = true;
+    }
+    if (changed) {
+        ESP_LOGW(TAG, "Pending PIN restriction resolved using synced clock");
+        pin_persist_state();
+    }
+}
+
+static void pin_expire_elapsed(void)
+{
+    if (!pin_clock_ok()) return;
+    int64_t now = (int64_t)time(NULL);
+    bool changed = false;
+    if (g_lock_cfg.pin_ban_until > 1 && g_lock_cfg.pin_ban_until <= now) {
+        g_lock_cfg.pin_ban_until = 0;
+        changed = true;
+    }
+    if (g_lock_cfg.pin_lock_until > 1 && g_lock_cfg.pin_lock_until <= now) {
+        g_lock_cfg.pin_lock_until = 0;
+        changed = true;
+    }
+    if (changed) pin_persist_state();
+}
+
+esp_err_t lock_config_save_pin_policy(uint8_t lock_fail_n, uint32_t lock_sec,
+                                      uint8_t ban_fail_n, uint32_t ban_days)
+{
+    if (lock_fail_n == 0) lock_fail_n = PIN_DEFAULT_LOCK_FAIL_N;
+    if (lock_fail_n > 50) lock_fail_n = 50;
+    if (lock_sec < 10) lock_sec = 10;
+    if (lock_sec > 7 * 86400) lock_sec = 7 * 86400;
+    if (ban_fail_n != 0) {
+        if (ban_fail_n <= lock_fail_n) ban_fail_n = lock_fail_n + 1;
+        if (ban_fail_n > 100) ban_fail_n = 100;
+    }
+    if (ban_days == 0) ban_days = PIN_DEFAULT_BAN_DAYS;
+    if (ban_days > 365) ban_days = 365;
+
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    err = nvs_set_u8(h, "pin_lock_fail_n", lock_fail_n);
+    if (err == ESP_OK) err = nvs_set_u32(h, "pin_lock_sec", lock_sec);
+    if (err == ESP_OK) err = nvs_set_u8(h, "pin_ban_fail_n", ban_fail_n);
+    if (err == ESP_OK) err = nvs_set_u32(h, "pin_ban_days", ban_days);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    if (err != ESP_OK) return err;
+
+    g_lock_cfg.pin_lock_fail_n = lock_fail_n;
+    g_lock_cfg.pin_lock_sec = lock_sec;
+    g_lock_cfg.pin_ban_fail_n = ban_fail_n;
+    g_lock_cfg.pin_ban_days = ban_days;
+    ESP_LOGI(TAG, "PIN policy saved: short lock %u tries/%u s, long ban %u tries/%u days",
+             (unsigned)lock_fail_n, (unsigned)lock_sec, (unsigned)ban_fail_n, (unsigned)ban_days);
     return ESP_OK;
 }
 
 uint32_t lock_config_pin_lock_remaining(void)
 {
-    if (s_pin_lock_until_tick == 0) return 0;
-    uint32_t now = xTaskGetTickCount();
-    if ((int32_t)(s_pin_lock_until_tick - now) <= 0) {
-        s_pin_lock_until_tick = 0;
-        s_pin_failures = 0;
-        return 0;
-    }
-    return (s_pin_lock_until_tick - now) / configTICK_RATE_HZ;
+    pin_resolve_pending();
+    pin_expire_elapsed();
+    if (!pin_clock_ok()) return 0;
+
+    int64_t now = (int64_t)time(NULL);
+    int64_t latest = 0;
+    if (g_lock_cfg.pin_lock_until > latest) latest = g_lock_cfg.pin_lock_until;
+    if (g_lock_cfg.pin_ban_until > latest) latest = g_lock_cfg.pin_ban_until;
+    if (latest <= now) return 0;
+    return (uint32_t)(latest - now);
 }
 
 pin_check_result_t lock_config_check_pin(const char *pin)
 {
-    if (lock_config_pin_lock_remaining() > 0) {
+    pin_resolve_pending();
+    pin_expire_elapsed();
+
+    /* A restriction survives reboot. While it is active a wrong PIN is ignored
+     * (no counter increment, no extension); only the correct PIN clears it. */
+    if (g_lock_cfg.pin_lock_until != 0 || g_lock_cfg.pin_ban_until != 0) {
+        if (!pin_clock_ok()) return PIN_CHECK_NO_CLOCK;
+        if (g_lock_cfg.pin_ban_until != 0) return PIN_CHECK_BANNED;
         return PIN_CHECK_LOCKED;
     }
-    if (!g_lock_cfg.pin_custom) {
-        return PIN_CHECK_NOT_CONFIGURED;
-    }
-    if (!pin || pin[0] == '\0') {
-        return PIN_CHECK_MISSING;
-    }
+
+    if (!g_lock_cfg.pin_custom) return PIN_CHECK_NOT_CONFIGURED;
+    if (!pin || pin[0] == '\0') return PIN_CHECK_MISSING;
 
     /* Constant-time-ish comparison over fixed 6 bytes to avoid trivial timing leak */
     const char *expected = g_lock_cfg.unlock_pin;
@@ -390,20 +536,37 @@ pin_check_result_t lock_config_check_pin(const char *pin)
     if (strlen(pin) != 6) diff |= 1;
 
     if (diff == 0) {
-        s_pin_failures = 0;
-        s_pin_lock_until_tick = 0;
+        pin_clear_state();
         return PIN_CHECK_OK;
     }
 
-    s_pin_failures++;
-    ESP_LOGW(TAG, "Unlock PIN rejected (attempt %u/5)", s_pin_failures);
-    if (s_pin_failures >= 5) {
-        s_pin_lock_until_tick = xTaskGetTickCount() + 60 * configTICK_RATE_HZ;
-        s_pin_failures = 5;
-        ESP_LOGW(TAG, "Too many failed PIN attempts: locked for 60 seconds");
-        return PIN_CHECK_LOCKED;
+    g_lock_cfg.pin_fail_count++;
+    bool use_clock = pin_clock_ok();
+    int64_t now = (int64_t)time(NULL);
+    pin_check_result_t result = PIN_CHECK_WRONG;
+
+    if (g_lock_cfg.pin_ban_fail_n > 0 &&
+        g_lock_cfg.pin_fail_count >= g_lock_cfg.pin_ban_fail_n) {
+        g_lock_cfg.pin_ban_until = use_clock
+            ? now + (int64_t)g_lock_cfg.pin_ban_days * 86400
+            : PIN_PENDING_CLOCK;
+        result = use_clock ? PIN_CHECK_BANNED : PIN_CHECK_NO_CLOCK;
+        ESP_LOGW(TAG, "Too many failed PIN attempts: long ban triggered (%u day(s))",
+                 (unsigned)g_lock_cfg.pin_ban_days);
+    } else if (g_lock_cfg.pin_fail_count >= g_lock_cfg.pin_lock_fail_n) {
+        g_lock_cfg.pin_lock_until = use_clock
+            ? now + (int64_t)g_lock_cfg.pin_lock_sec
+            : PIN_PENDING_CLOCK;
+        result = use_clock ? PIN_CHECK_LOCKED : PIN_CHECK_NO_CLOCK;
+        ESP_LOGW(TAG, "Too many failed PIN attempts: short lock triggered (%u s)",
+                 (unsigned)g_lock_cfg.pin_lock_sec);
+    } else {
+        ESP_LOGW(TAG, "Unlock PIN rejected (consecutive failures %u/%u)",
+                 (unsigned)g_lock_cfg.pin_fail_count,
+                 (unsigned)g_lock_cfg.pin_lock_fail_n);
     }
-    return PIN_CHECK_WRONG;
+    pin_persist_state();
+    return result;
 }
 
 const char *lock_config_pin_message(pin_check_result_t result)
@@ -412,8 +575,62 @@ const char *lock_config_pin_message(pin_check_result_t result)
         case PIN_CHECK_OK:              return "PIN 验证通过";
         case PIN_CHECK_NOT_CONFIGURED:  return "尚未设置开锁 PIN，请先在 Web 后台「网络安全」页设置 6 位数字 PIN（默认 123456 不可用于开锁）";
         case PIN_CHECK_WRONG:           return "开锁 PIN 错误";
-        case PIN_CHECK_LOCKED:          return "PIN 连续错误次数过多，已锁定 60 秒";
+        case PIN_CHECK_LOCKED:          return "PIN 连续错误次数过多，已临时锁定";
+        case PIN_CHECK_BANNED:          return "PIN 连续错误次数过多，设备已被长期禁用";
         case PIN_CHECK_MISSING:         return "缺少开锁 PIN，请在开锁命令中携带 PIN";
+        case PIN_CHECK_NO_CLOCK:        return "网关时钟尚未同步，安全锁定状态仍有效，请稍后重试";
         default:                        return "PIN 验证失败";
+    }
+}
+
+void lock_config_pin_message_ex(pin_check_result_t result, char *buf, size_t buflen)
+{
+    if (!buf || buflen == 0) return;
+    uint32_t rem = lock_config_pin_lock_remaining();
+
+    switch (result) {
+        case PIN_CHECK_LOCKED:
+            if (rem > 0) {
+                snprintf(buf, buflen, "PIN 连续错误 %u 次，已锁定，剩余 %u 分 %u 秒（正确 PIN 可立即解除）",
+                         (unsigned)g_lock_cfg.pin_fail_count, rem / 60, rem % 60);
+                return;
+            }
+            break;
+        case PIN_CHECK_BANNED:
+            if (rem > 0) {
+                snprintf(buf, buflen, "PIN 连续错误 %u 次，已禁用，剩余 %u 天 %u 小时（正确 PIN 可立即解除）",
+                         (unsigned)g_lock_cfg.pin_fail_count, rem / 86400, (rem % 86400) / 3600);
+                return;
+            }
+            break;
+        case PIN_CHECK_NO_CLOCK:
+            snprintf(buf, buflen, "%s（连续错误 %u 次，重启不会清零）",
+                     lock_config_pin_message(result), (unsigned)g_lock_cfg.pin_fail_count);
+            return;
+        default:
+            break;
+    }
+    snprintf(buf, buflen, "%s", lock_config_pin_message(result));
+}
+
+void lock_config_pin_state_summary(char *buf, size_t buflen)
+{
+    if (!buf || buflen == 0) return;
+    uint32_t rem = lock_config_pin_lock_remaining();
+    bool restricted = (g_lock_cfg.pin_lock_until != 0 || g_lock_cfg.pin_ban_until != 0);
+
+    if (restricted && !pin_clock_ok()) {
+        snprintf(buf, buflen, "锁定中 · 网关时钟未同步，剩余时间暂不可计算（重启不会清除）");
+    } else if (g_lock_cfg.pin_ban_until != 0 && rem > 0) {
+        snprintf(buf, buflen, "禁用中 · 剩余 %u 天 %u 小时 · 连续错误 %u 次",
+                 rem / 86400, (rem % 86400) / 3600, (unsigned)g_lock_cfg.pin_fail_count);
+    } else if (g_lock_cfg.pin_lock_until != 0 && rem > 0) {
+        snprintf(buf, buflen, "锁定中 · 剩余 %u 分 %u 秒 · 连续错误 %u 次",
+                 rem / 60, rem % 60, (unsigned)g_lock_cfg.pin_fail_count);
+    } else if (!g_lock_cfg.pin_custom) {
+        snprintf(buf, buflen, "未设置 PIN · 所有开锁入口已禁用");
+    } else {
+        snprintf(buf, buflen, "正常 · 连续错误 %u 次（仅正确 PIN 清零）",
+                 (unsigned)g_lock_cfg.pin_fail_count);
     }
 }

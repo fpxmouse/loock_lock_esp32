@@ -115,7 +115,9 @@ static void udp_rx_task(void *pvParameters)
                     ESP_LOGI(TAG, "UDP unlock PIN verified. Triggering unlock.");
                     miot_ble_trigger_unlock();
                 } else {
-                    ESP_LOGW(TAG, "UDP unlock rejected: %s", lock_config_pin_message(pr));
+                    char pin_msg[256] = {0};
+                    lock_config_pin_message_ex(pr, pin_msg, sizeof(pin_msg));
+                    ESP_LOGW(TAG, "UDP unlock rejected: %s", pin_msg);
                 }
             }
         }
