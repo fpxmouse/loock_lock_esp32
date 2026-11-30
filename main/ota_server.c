@@ -7,6 +7,7 @@
 #include "esp_ota_ops.h"
 #include "esp_app_format.h"
 #include "esp_system.h"
+#include "esp_random.h"   /* IDF v5.4+: esp_random() no longer via esp_system.h */
 #include "esp_netif.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
