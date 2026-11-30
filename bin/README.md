@@ -16,10 +16,10 @@
 
 | 文件 | 大小 | 说明 | SHA256 |
 |---|---:|---|---|
-| `bootloader.bin` | 20,976 B | 引导程序 | `f6ce14b8649a32f2f675a65e7512832d338f0889ea4909177946b26871e13585` |
+| `bootloader.bin` | 20,976 B | 引导程序 | `077ce7601f0c53e7e8dfd8070ebe6ea6a430be8d4ebd51477d37e00593e6a43d` |
 | `partition-table.bin` | 3,072 B | 分区表（2×3MB OTA） | `c7d595c07cf39d98f070c86debb819a239c9e45c291b62a926402e78b4f0659a` |
 | `ota_data_initial.bin` | 8,192 B | OTA 分区初始化数据 | `7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f` |
-| `esp32_securitychip.bin` | 1,238,688 B | 主应用程序固件 | `ea05472b13f6aa7c511298c2038443f29b6a7a08e1424e06d9d33360cae57ae3` |
+| `esp32_securitychip.bin` | 1,245,104 B | 主应用程序固件（含 SoftAP 配网 + DNS 栈溢出修复） | `a4ea09e9cbfe0978d036e71aa742bdef40385df7bc69ed184de82f2267ae5c36` |
 
 目标芯片：**ESP32-S3（QFN56，8MB 内置 PSRAM，16MB Flash，USB-Serial/JTAG）**，与项目 `sdkconfig.defaults` 配置一致。
 
@@ -52,13 +52,22 @@ esptool --port COM6 --baud 460800 write_flash -z \
    - 手机通常会自动弹出配网页；若未弹出，手动浏览器打开 **`http://192.168.4.1/`**。
 2. 在配网页填入：
    - **Wi-Fi 名称 / 密码**：你家 **2.4GHz** 网络（ESP32 不支持 5GHz）；
-   - **门锁 MAC**：如 `04:CD:15:AA:BB:CC`（可留空，稍后再填）；
+   - **门锁 MAC**：`XX:XX:XX:XX:XX:XX` 格式（可留空，稍后再填）；
    - **门锁 LTMK**：64 位 Hex（可留空，稍后到后台填）。
 3. 点「保存并重启」。设备重启后自动连接家里 Wi-Fi，回到正常 STA 模式。
 
 连接成功后，从路由器管理页找到 ESP32 的 IP，浏览器访问 `http://<ESP32_IP>/` 进入完整 Web 后台（默认登录密码 `admin`），可随时修改 Wi-Fi、门锁、MQTT 配置或 OTA 升级。
 
 > 说明：配网信息保存在 ESP32 的 NVS 中，不在本固件二进制内。若之前刷过其他固件，建议先 `esptool --port COM6 erase_flash` 清空再烧录，避免 NVS 残留冲突。
+
+## 实测验证记录（2026-11-30）
+
+本固件已在本机 ESP32-S3（COM6）上端到端验证通过：
+
+- **配网热点**：上电后正常广播 `LockBridge-3494`（密码 `12345678`），DNS 强制门户 + 配网页 `http://192.168.4.1/` 均正常。
+- **稳定性**：修复了初版 DNS task 栈溢出导致的反复重启（缓冲区移至静态存储 + 栈 6KB），连续观察 20 秒 0 次重启/panic。
+- **配网闭环**：手机连接热点并在配网页提交 Wi-Fi 后，配置写入 NVS，设备自动重启切回 STA 模式，成功连接 `foxwifi` 并拿到 IP `10.10.50.156`，Web 后台（端口 80）正常启动，配网热点随之关闭。
+- **注意**：配网页需连接到 **2.4GHz** Wi-Fi；设备接入的 Wi-Fi 需与你的访问设备在同一网段且未开启 AP 客户端隔离，否则访问不到后台。
 
 ## 重新编译
 
