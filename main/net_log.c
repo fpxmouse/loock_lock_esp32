@@ -123,7 +123,15 @@ void net_log_init(void)
     if (!s_log_mutex) {
         s_log_mutex = xSemaphoreCreateMutex();
     }
-    s_default_vprintf = esp_log_set_vprintf(net_log_vprintf);
+    /* NOTE: Do NOT install the vprintf hook on ESP-IDF 5.4+.
+       esp_log holds an internal spinlock while calling the vprintf hook;
+       doing xSemaphoreTake()/sendto() (lwIP, which logs again) inside the
+       hook re-acquires that spinlock and triggers:
+         assert failed: spinlock_acquire (lock->count == 0)
+       Remote log broadcast is disabled; local console logging and UDP
+       command reception (unlock/open/retry via udp_rx_task) still work. */
+    s_default_vprintf = NULL;
+    (void)net_log_vprintf;  /* keep function, no longer registered */
 }
 
 void net_log_start(const char *local_ip)
