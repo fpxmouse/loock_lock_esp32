@@ -347,7 +347,7 @@ static void disconnect_post_op_task(void *param)
 
 static void schedule_disconnect(void)
 {
-    xTaskCreate(disconnect_post_op_task, "disc_post", 2048, NULL, 5, NULL);
+    xTaskCreate(disconnect_post_op_task, "disc_post", 8192, NULL, 5, NULL);
 }
 
 static int on_door_status_read(uint16_t conn, const struct ble_gatt_error *error,
