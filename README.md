@@ -194,6 +194,16 @@ python3 token_extractor.py
 > **注意**：原来的 `homeassistant/lock/.../config` 实体已改为 `binary_sensor`（只读）。
 > 升级固件后 HA 里旧的 Lock 实体会变成"不可用"，删除它即可；新实体为「鹿客门锁 状态」。
 
+### 第四步：把门锁控制界面加到概览（可选）
+
+把 [`ha/dashboard_card.yaml`](ha/dashboard_card.yaml) 整段粘贴到「概览 → 编辑 → 添加卡片 → YAML 模式」，即可在首页得到一个门锁控制面板：
+
+- **状态区**：门状态、门锁状态、电池电量、电子反锁、门内童锁，一目了然。
+- **🔓 开锁（输入 PIN）**：点按后弹出 PIN 输入框，由 ESP32 本地校验，正确才开锁。
+- **🔄 同步状态**：点按后让 ESP32 重新读门锁并刷新 HA 状态（对应 `script.lock_refresh_status`）。
+
+该卡片只依赖上面两个脚本和 MQTT Discovery 生成的实体，不改设备固件。若改过实体名或 MQTT Topic，按实际情况替换 YAML 里的 `entity` / `service`。
+
 ### 常见问题
 
 - **点 HA 里的旧锁实体没反应？** 正常，已禁用直接开锁。请用带 PIN 的脚本。
