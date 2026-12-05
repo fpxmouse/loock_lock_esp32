@@ -6,18 +6,20 @@
 
 **禁用期固件维护开关**：默认允许长期禁用期间通过 Web OTA 升级/替换固件；可在「网络安全」页关闭，关闭后禁用期内 `/update` 返回 403。该开关同样写入 NVS。
 
+**临时访客口令查看也需 PIN**：Web 首页不再自动显示 OTP，须输入开锁 PIN 才显示；`/otp` 接口无 PIN / 错 PIN 返回 403。
+
 > 返回上级查看[版本选择说明](../README.md)。
 
 ## 文件清单（SHA256）
 
 | 文件 | 大小 | SHA256 |
 |---|---:|---|
-| `bootloader.bin` | 20,976 B | `96069ee0b7b4ad17e390d984bcd0bd2912515141824e053b1d63fc2613b6be6a` |
+| `bootloader.bin` | 20,976 B | `8666916cd4fd69faf82c249374b15c5b4f96513ba4f6558ce211a1982af75077` |
 | `partition-table.bin` | 3,072 B | `c7d595c07cf39d98f070c86debb819a239c9e45c291b62a926402e78b4f0659a` |
 | `ota_data_initial.bin` | 8,192 B | `7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f` |
-| `esp32_securitychip.bin` | 1,258,480 B | `89eccdcc2bb2a041079a991673263c03fb8d73fba65c87a7b68e88456e12fae7` |
+| `esp32_securitychip.bin` | 1,266,896 B | `f5051b4887ee8ef4bf1bc32d47e0dc1d8652e8d1c65f6b654544269df6cffc82` |
 
-编译来源：GitHub Actions Run `46378205999`，源码 commit `1b03dc22`（含禁用期 OTA 开关，默认允许），IDF v5.4。此为**可配置持久化锁定策略版**。
+编译来源：GitHub Actions，IDF v5.4。当前版本包含：禁用期 OTA 开关、`nimble_host` 栈溢出修复、`disc_post` 栈溢出修复、OTP 查看 PIN 保护。这是**已实机验证可正常开锁**的版本（密钥须用云端 `askbluetoothkey` 取真 LTMK，见主仓库 README）。
 
 ## 烧录
 
@@ -73,4 +75,10 @@ HA 原生 Lock 实体已改为**只读状态** `binary_sensor`（点它不再开
 
 **持久化锁定策略版 `8a80a0cb`（上一版，2026-11-30 已烧录）**：回读 SHA256 与本地逐字节一致；重启后 Web HTTP 200，策略页正确显示默认值 5 / 60 / 10 / 3；`POST /config/pin_policy` 保存成功，页面值回显正确；无 PIN 的 `/unlock` 返回 403。
 
-**本版（禁用期 OTA 开关版 `89eccdcc`，2026-11-30 已烧录）**：回读 SHA256 与本地逐字节一致；重启后 Web HTTP 200；策略页新复选框默认**勾选**（允许禁用期 OTA），四个数值仍为 5 / 60 / 10 / 3；带 `ban_allow_ota` 的 `POST /config/pin_policy` 保存成功并回显正确；无 PIN `/unlock` 返回 403。字节级检查无真实 MAC/LTMK。未做真实禁用触发（按设计触发后无法提前解除），OTA 拦截逻辑已编入代码并经字节级确认。
+**栈修复 + OTP PIN 版 `f5051b48`（当前版，2026-12-05 已烧录验证）**：
+- 门锁 BLE 认证成功（`LOGIN SUCCESS / DEV_OK`），电量 92%、门状态 CLOSED、反锁/童锁 OFF 全部同步 HA。
+- 连续两次状态同步 0 栈溢出 / 0 重启（`nimble_host` 4096→8192、`disc_post` 2048→8192 两处修复均生效）。
+- `/otp` 无 PIN / 错 PIN 返回 403，正确 PIN 返回 6 位口令；首页不再自动拉取 OTP，新增 PIN 弹窗。
+- 密钥用云端 `askbluetoothkey` 取回的真 LTMK（以 `encrypt_type=0` 写入）；本地缓存的 64Hex 是假密钥，排查详情见主仓库 README「踩坑记录」。
+
+**历史版本 `89eccdcc`（禁用期 OTA 开关版）**：回读 SHA256 逐字节一致；策略页复选框默认勾选，四个数值 5/60/10/3；`POST /config/pin_policy` 保存成功；无 PIN `/unlock` 返回 403。未做真实禁用触发（按设计无法提前解除）。
