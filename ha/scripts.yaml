@@ -31,3 +31,18 @@ lock_unlock_with_pin:
         payload: "UNLOCK:{{ pin }}"
         qos: 0
         retain: false
+  icon: mdi:lock-open-variant-outline
+
+# 让 ESP32 重新读取门锁状态并推送到 HA（概览卡片「同步状态」按钮调用）
+lock_refresh_status:
+  alias: 门锁状态同步
+  description: 让 ESP32 重新读取门锁状态并推送到 Home Assistant
+  mode: single
+  sequence:
+    - service: mqtt.publish
+      data:
+        topic: lockbridge/loock/refresh/set
+        payload: "1"
+        qos: 0
+        retain: false
+  icon: mdi:refresh
