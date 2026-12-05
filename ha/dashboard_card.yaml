@@ -5,6 +5,12 @@
 # 依赖：ha/scripts.yaml 里的两个脚本已加入 HA（script.lock_unlock_with_pin /
 #       script.lock_refresh_status），且 MQTT Discovery 已生成 lu_ke_sv40_* 实体。
 # 若你改过实体名或 MQTT Topic，按实际情况替换下面的 entity / service。
+#
+# 注意（2026-12-05 修正）：
+#  - HA 没有顶层 `type: buttons` 卡片；多个按钮要放进 `horizontal-stack`，
+#    每个按钮用 `type: button`。旧版 YAML 会导致概览提示「配置错误」。
+#  - HA 2024.x+ 的 tap action 用 `perform-action` + `perform_action:`，
+#    旧的 `call-service` + `service:` 已废弃。
 
 type: vertical-stack
 title: 🚪 门锁控制（鹿客 SV40）
@@ -23,15 +29,21 @@ cards:
         name: 电子反锁
       - entity: switch.lu_ke_sv40_men_nei_tong_suo
         name: 门内童锁
-  - type: buttons
-    buttons:
-      - label: 🔓 开锁（输入 PIN）
+  - type: horizontal-stack
+    cards:
+      - type: button
+        name: 🔓 开锁（输入 PIN）
+        icon: mdi:lock-open-variant-outline
+        show_state: false
         tap_action:
-          action: call-service
-          service: script.lock_unlock_with_pin
+          action: perform-action
+          perform_action: script.lock_unlock_with_pin
           confirmation:
             text: 将弹出 PIN 输入框，由门锁本地校验后开锁。继续？
-      - label: 🔄 同步状态
+      - type: button
+        name: 🔄 同步状态
+        icon: mdi:refresh
+        show_state: false
         tap_action:
-          action: call-service
-          service: script.lock_refresh_status
+          action: perform-action
+          perform_action: script.lock_refresh_status
