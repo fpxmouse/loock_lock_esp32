@@ -476,6 +476,17 @@ static esp_err_t index_get_handler(httpd_req_t *req)
         "<button class='btn btn-outline' onclick='closePinModal()'>取 消</button>"
         "<button class='btn' onclick='confirmUnlock()'>确认开锁</button>"
         "</div></div></div>"
+        "<div id='otp-pin-modal' class='modal-mask'>"
+        "<div class='modal-box'>"
+        "<div class='modal-title'>二次验证 · 查看口令 PIN</div>"
+        "<div class='modal-msg'>请输入 6 位开锁 PIN 以查看临时访客口令（PIN 仅保存在本次页面会话内存中）</div>"
+        "<input id='otp-pin-input' type='password' inputmode='numeric' maxlength='6' placeholder='6 位数字 PIN' "
+        "style='width:100%;padding:12px;font-size:18px;text-align:center;letter-spacing:6px;"
+        "border:1.5px solid #e5e6eb;border-radius:10px;margin:14px 0;background:#f7f8fa;'>"
+        "<div class='modal-actions'>"
+        "<button class='btn btn-outline' onclick='closeOtpPinModal()'>取 消</button>"
+        "<button class='btn' onclick='confirmOtpPin()'>验证并查看</button>"
+        "</div></div></div>"
         "<div class='header'>"
         "<div class='brand'>"
         "<div class='brand-icon'>🛡️</div>"
@@ -578,14 +589,15 @@ static esp_err_t index_get_handler(httpd_req_t *req)
         "<div class='card'>"
         "<div class='card-header'>"
         "<div class='card-title'>🔑 临时访客口令 (OTP)</div>"
-        "<div class='card-desc'>在门锁物理按键直接输入 6 位口令并按「#」键开锁，30 分钟内有效</div>"
+        "<div class='card-desc'>在门锁物理按键直接输入 6 位口令并按「#」键开锁，30 分钟内有效。查看口令需输入开锁 PIN</div>"
         "</div>"
         "<div class='otp-box'>"
         "<div id='otp-val' class='otp-code'>------</div>"
-        "<div id='otp-time' class='otp-timer'>正在计算口令...</div>"
+        "<div id='otp-time' class='otp-timer'>点击「查看口令」并输入 PIN 后显示</div>"
         "</div>"
         "<div class='btn-group'>"
         "<button class='btn' onclick='copyOtp()'>📋 复制口令</button>"
+        "<button class='btn btn-outline' onclick='requestOtp()'>🔓 查看口令</button>"
         "<button class='btn btn-outline' onclick='fetchOtp()'>🔄 刷新口令</button>"
         "</div>"
         "<div class='tip' style='margin-top:10px;text-align:center;'>门锁离线认证 · 无需连接外部网络</div>"
@@ -974,18 +986,51 @@ static esp_err_t index_get_handler(httpd_req_t *req)
         "  };"
         "  xhr.send(f);"
         "}"
+        "var otpPinCache=null;"
+        "var otpRefreshTimer=null;"
+        "function renderOtp(d){"
+        "  if(d.status==='ok'){"
+        "    document.getElementById('otp-val').innerText=d.otp;"
+        "    var m=Math.floor(d.remaining/60);"
+        "    var s=d.remaining%60;"
+        "    document.getElementById('otp-time').innerText='⏱ 剩余有效时间: '+m+'分'+(s<10?'0':'')+s+'秒';"
+        "  }else{"
+        "    document.getElementById('otp-val').innerText='------';"
+        "    document.getElementById('otp-time').innerText=d.message||'计算口令失败';"
+        "  }"
+        "}"
+        "function requestOtp(){"
+        "  document.getElementById('otp-pin-input').value='';"
+        "  document.getElementById('otp-pin-modal').style.display='flex';"
+        "  setTimeout(function(){document.getElementById('otp-pin-input').focus();},100);"
+        "}"
+        "function closeOtpPinModal(){document.getElementById('otp-pin-modal').style.display='none';}"
+        "function confirmOtpPin(){"
+        "  var pin=document.getElementById('otp-pin-input').value.trim();"
+        "  if(!/^[0-9]{6}$/.test(pin)){showToast('请输入 6 位数字 PIN','error');return;}"
+        "  closeOtpPinModal();"
+        "  showToast('正在验证 PIN 并获取口令...','info');"
+        "  fetch('/otp?ts='+Math.floor(Date.now()/1000),{method:'POST',"
+        "    headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:pin})})"
+        "  .then(function(r){return r.json();}).then(function(d){"
+        "    if(d.status!=='ok'){renderOtp(d);return;}"
+        "    otpPinCache=pin;"
+        "    renderOtp(d);"
+        "    showToast('口令已解锁，将每 30 秒自动刷新','success');"
+        "    clearInterval(otpRefreshTimer);"
+        "    otpRefreshTimer=setInterval(function(){fetchOtp();},30000);"
+        "  }).catch(function(e){showToast('获取口令失败: '+e,'error');});"
+        "}"
         "function fetchOtp(){"
+        "  if(!otpPinCache){requestOtp();return;}"
         "  var ts=Math.floor(Date.now()/1000);"
-        "  fetch('/otp?ts='+ts).then(function(r){return r.json();}).then(function(d){"
-        "    if(d.status==='ok'){"
-        "      document.getElementById('otp-val').innerText=d.otp;"
-        "      var m=Math.floor(d.remaining/60);"
-        "      var s=d.remaining%60;"
-        "      document.getElementById('otp-time').innerText='⏱ 剩余有效时间: '+m+'分'+(s<10?'0':'')+s+'秒';"
-        "    }else{"
-        "      document.getElementById('otp-val').innerText='------';"
-        "      document.getElementById('otp-time').innerText=d.message||'计算口令失败';"
-        "    }"
+        "  fetch('/otp?ts='+ts,{method:'POST',headers:{'Content-Type':'application/json'},"
+        "    body:JSON.stringify({pin:otpPinCache})})"
+        "  .then(function(r){return r.json();}).then(function(d){"
+        "    if(d.status==='ok'){renderOtp(d);return;}"
+        "    clearInterval(otpRefreshTimer);otpPinCache=null;"
+        "    renderOtp(d);"
+        "    showToast(d.message||'口令验证失败，请重新输入 PIN','error');"
         "  }).catch(function(e){"
         "    document.getElementById('otp-time').innerText='获取口令失败';"
         "  });"
@@ -1002,8 +1047,6 @@ static esp_err_t index_get_handler(httpd_req_t *req)
         "function doLogout(){"
         "  fetch('/logout',{method:'POST'}).then(function(){location.reload();});"
         "}"
-        "setTimeout(fetchOtp,300);"
-        "setInterval(fetchOtp,30000);"
         "</script></body></html>";
     httpd_resp_send_chunk(req, part5, strlen(part5));
 
@@ -1106,20 +1149,58 @@ static esp_err_t refresh_post_handler(httpd_req_t *req)
     return httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
 }
 
-/* GET /otp - Generate Offline Visitor OTP */
+/* GET/POST /otp - Generate Offline Visitor OTP (requires 6-digit PIN) */
 static esp_err_t otp_get_handler(httpd_req_t *req)
 {
     if (!is_authenticated(req)) {
         return send_unauthorized(req);
     }
+
+    char buf[256] = {0};
+    if (req->content_len > 0) {
+        int ret = httpd_req_recv(req, buf, MIN(req->content_len, sizeof(buf) - 1));
+        if (ret > 0) buf[ret] = '\0';
+    }
+
+    char pin[16] = {0};
     uint32_t ts = 0;
-    char query[64] = {0};
+    char query[128] = {0};
     if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
         char ts_str[32] = {0};
         if (httpd_query_key_value(query, "ts", ts_str, sizeof(ts_str)) == ESP_OK) {
             ts = (uint32_t)strtoul(ts_str, NULL, 10);
         }
+        if (req->content_len == 0) {
+            char pin_query[16] = {0};
+            if (httpd_query_key_value(query, "pin", pin_query, sizeof(pin_query)) == ESP_OK) {
+                strlcpy(pin, pin_query, sizeof(pin));
+            }
+        }
     }
+    if (req->content_len > 0 && buf[0] != '\0' &&
+        !json_get_string(buf, "pin", pin, sizeof(pin))) {
+        const char *p = strstr(buf, "pin=");
+        if (p) strlcpy(pin, p + 4, sizeof(pin));
+    }
+
+    pin_check_result_t pr = lock_config_check_pin(pin);
+    if (pr != PIN_CHECK_OK) {
+        char pin_msg[256] = {0};
+        lock_config_pin_message_ex(pr, pin_msg, sizeof(pin_msg));
+        ESP_LOGW(TAG, "Web /otp rejected: %s", pin_msg);
+        char resp[400];
+        snprintf(resp, sizeof(resp),
+                 "{\"status\":\"error\",\"message\":\"%s\"}", pin_msg);
+        httpd_resp_set_status(req, "403 Forbidden");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
+        memset(pin, 0, sizeof(pin));
+        memset(buf, 0, sizeof(buf));
+        return ESP_OK;
+    }
+    memset(pin, 0, sizeof(pin));
+    memset(buf, 0, sizeof(buf));
+
     if (ts == 0) {
         time_t now = time(NULL);
         if (now > 1600000000) {
@@ -1567,6 +1648,13 @@ esp_err_t ota_server_start(void)
         .handler = otp_get_handler,
     };
     httpd_register_uri_handler(s_server, &otp_uri);
+
+    httpd_uri_t otp_post_uri = {
+        .uri = "/otp",
+        .method = HTTP_POST,
+        .handler = otp_get_handler,
+    };
+    httpd_register_uri_handler(s_server, &otp_post_uri);
 
     httpd_uri_t reboot_post_uri = {
         .uri = "/reboot",
