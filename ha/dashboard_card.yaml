@@ -2,15 +2,20 @@
 #
 # 用法：设置 → 仪表盘 → 概览 → 右上角「⋮」→ 编辑 → 添加卡片 →
 #       切到 YAML 模式，把下面整段粘贴进去。
-# 依赖：ha/scripts.yaml 里的两个脚本已加入 HA（script.lock_unlock_with_pin /
-#       script.lock_refresh_status），且 MQTT Discovery 已生成 lu_ke_sv40_* 实体。
-# 若你改过实体名或 MQTT Topic，按实际情况替换下面的 entity / service。
+# 依赖：
+#   1) ha/scripts.yaml 里的两个脚本已加入 HA（script.lock_unlock_with_pin /
+#      script.lock_refresh_status）；
+#   2) MQTT Discovery 已生成 lu_ke_sv40_* 实体；
+#   3) 已创建 input_text helper：input_text.men_suo_kai_suo_pin
+#      （密码模式，min=0 max=6，pattern ^[0-9]{0,6}$，用于输入开锁 PIN）。
 #
 # 注意（2026-12-05 修正）：
 #  - HA 没有顶层 `type: buttons` 卡片；多个按钮要放进 `horizontal-stack`，
 #    每个按钮用 `type: button`。旧版 YAML 会导致概览提示「配置错误」。
 #  - HA 2024.x+ 的 tap action 用 `perform-action` + `perform_action:`，
 #    旧的 `call-service` + `service:` 已废弃。
+#  - HA 从卡片调用 script 时不会弹出 script 的字段输入框。因此 PIN 改为
+#    在概览上的 input_text 输入框里输入，脚本再读取该实体。
 
 type: vertical-stack
 title: 🚪 门锁控制（鹿客 SV40）
@@ -29,17 +34,21 @@ cards:
         name: 电子反锁
       - entity: switch.lu_ke_sv40_men_nei_tong_suo
         name: 门内童锁
+  - type: entities
+    title: 🔐 输入 6 位开锁 PIN（输入后点下方开锁按钮）
+    show_header_toggle: false
+    entities:
+      - entity: input_text.men_suo_kai_suo_pin
+        name: 开锁 PIN
   - type: horizontal-stack
     cards:
       - type: button
-        name: 🔓 开锁（输入 PIN）
+        name: 🔓 开锁（读取上方 PIN）
         icon: mdi:lock-open-variant-outline
         show_state: false
         tap_action:
           action: perform-action
           perform_action: script.lock_unlock_with_pin
-          confirmation:
-            text: 将弹出 PIN 输入框，由门锁本地校验后开锁。继续？
       - type: button
         name: 🔄 同步状态
         icon: mdi:refresh
