@@ -1,39 +1,115 @@
-# Loock ESP32 gateway — PIN-verified unlock for Home Assistant
-#
-# Copy the `lock_unlock_with_pin` script into your Home Assistant
-# configuration (either into scripts.yaml, or via Settings > Automations & Scenes
-# > Scripts > Add Script and paste the action YAML).
-#
-# The script asks for a 6-digit PIN in a dialog and publishes
-# `UNLOCK:<pin>` to the MQTT set topic. The ESP32 verifies the PIN against
-# its own NVS-stored value; a wrong PIN is rejected on the device itself.
-#
-# IMPORTANT: replace the MQTT topic below with your configured mqtt_topic.
-# Default in firmware: lockbridge/loock  -> set topic: lockbridge/loock/set
+test:
 
+  alias: TEST
+
+  sequence: []
+
+  mode: single
+
+wled_resume_effect:
+
+  alias: 开彩灯并恢复上次特效
+
+  description: 点亮彩灯/彩灯右并进入上次使用的特效
+
+  sequence:
+
+  - choose:
+
+    - conditions:
+
+      - condition: template
+
+        value_template: '{{ states(''input_text.cai_deng_shang_ci_te_xiao'') not in
+
+          [''unknown'',''unavailable'',''''] }}'
+
+      sequence:
+
+      - target:
+
+          entity_id: light.wled_3
+
+        data:
+
+          effect: '{{ states("input_text.cai_deng_shang_ci_te_xiao") }}'
+
+        action: light.turn_on
+
+    default:
+
+    - target:
+
+        entity_id: light.wled_3
+
+      action: light.turn_on
+
+  - choose:
+
+    - conditions:
+
+      - condition: template
+
+        value_template: '{{ states(''input_text.cai_deng_you_shang_ci_te_xiao'') not
+
+          in [''unknown'',''unavailable'',''''] }}'
+
+      sequence:
+
+      - target:
+
+          entity_id: light.wled_2
+
+        data:
+
+          effect: '{{ states("input_text.cai_deng_you_shang_ci_te_xiao") }}'
+
+        action: light.turn_on
+
+    default:
+
+    - target:
+
+        entity_id: light.wled_2
+
+      action: light.turn_on
+
+  mode: single
+
+  icon: mdi:led-strip-variant
+
+
+# Loock ESP32 gateway - PIN-verified unlock (updated 2026-12-05)
+# PIN is typed into input_text.men_suo_kai_suo_pin on the dashboard,
+# then this script reads it and sends UNLOCK:<pin> to the ESP32.
 lock_unlock_with_pin:
-  alias: 开锁（PIN 二次验证）
-  description: 输入 6 位 PIN 后由 ESP32 校验并执行开锁
+  alias: 门锁开锁（PIN 验证）
+  description: 从概览输入框读取 6 位 PIN，由 ESP32 本地校验后开锁
   mode: single
   fields:
     pin:
-      name: 开锁 PIN
-      description: 6 位数字 PIN（与 Web 后台「网络安全」页设置的一致）
-      required: true
-      example: "583920"
+      name: 开锁 PIN（可选，直接输入时优先）
+      description: 留空则使用概览上的「门锁开锁PIN」输入框
+      required: false
+      example: "123456"
       selector:
         text:
           type: password
   sequence:
+    - variables:
+        pin_to_use: >-
+          {{ pin if pin is defined and pin | length > 0
+             else states('input_text.men_suo_kai_suo_pin') | default('', true) }}
     - service: mqtt.publish
       data:
         topic: lockbridge/loock/set
-        payload: "UNLOCK:{{ pin }}"
-        qos: 0
-        retain: false
-  icon: mdi:lock-open-variant-outline
+        payload: "UNLOCK:{{ pin_to_use }}"
+    - service: input_text.set_value
+      data:
+        entity_id: input_text.men_suo_kai_suo_pin
+        value: ""
 
-# 让 ESP32 重新读取门锁状态并推送到 HA（概览卡片「同步状态」按钮调用）
+# 让 ESP32 重新读取门锁状态并推送到 HA
 lock_refresh_status:
   alias: 门锁状态同步
   description: 让 ESP32 重新读取门锁状态并推送到 Home Assistant
