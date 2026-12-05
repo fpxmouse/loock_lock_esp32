@@ -51,6 +51,7 @@
      - 首页与「网络安全」页实时显示剩余锁定/禁用时间；MQTT `pin_status` 也带剩余时间。
      - **长期禁用期间的固件维护开关**：默认允许 Web OTA 升级/固件替换；可在「网络安全」页关闭。关闭后，长期禁用期间 `/update` 一律返回 403，须先重新允许才能升级。**重启不在拦截范围**（禁用状态存 NVS，重启不会绕过）；物理串口 `esptool` 擦除不受设备端控制。
    - 校验失败原因通过 `<mqtt_topic>/pin_status` 主题发布，可在 HA 中创建提醒自动化。
+  - **临时访客口令（OTP）查看同样需 PIN**：Web 后台不再自动显示口令，须点「查看口令」并输入开锁 PIN 才显示；`/otp` 接口无 PIN 或错 PIN 均返回 403。刷新口令在本次页面会话内存中复用已验证 PIN，不写入 localStorage/cookie。
 
 5. **无线双分区 OTA 固件升级**：
    - 16MB Flash 定制分区表：`ota_0` (3MB) 与 `ota_1` (3MB)。
@@ -68,22 +69,40 @@
 - **LTMK (Long Term Master Key，长期主密钥)**：门锁在绑定到米家时与云端协商生成的 32 字节（64 位十六进制）核心硬件绑定密钥。
 - **有效期**：**永久有效，没有时间过期概念**。门锁属于纯离线蓝牙设备，只要你不在米家 App 中“解绑/删除门锁”或长按门锁物理 Reset 键恢复出厂设置，该密钥将永久生效。日常断电、更换电池、修改米家密码、Wi-Fi 变更均不会导致其失效。
 
-### 2. 获取 LTMK 的三种途径
+> ⚠️ **血泪教训（2026-12 实测）**：本地缓存里那串 64 位 Hex **不一定是门锁 LTMK**。`bluetooth_token_sync` / MMKV 里的值可能是米家通用 BLE 凭证，`ble_device_prop_cache.xml` 的 `encryptedToken` 也不是 LTMK。**唯一可靠来源是米家云端 `askbluetoothkey` 接口**（见方式二）。本仓库曾因误用本地缓存值导致门锁持续返回 `DEV_FAIL`，排查数日。请优先用方式二。
 
-#### 方式一：从 Android 手机米家 App 本地数据提取（最精准）
-在已 Root 的安卓手机或电脑安卓模拟器中，打开米家 App 并进入门锁插件开过一次锁后，密钥已缓存在本地：
+### 2. 获取 LTMK 的两种途径（推荐顺序：云端优先）
 
-> ⚠️ **版本要求（重要）**：**必须使用旧版米家 App v11.4.603**。新版米家已不再生成 `bluetooth_token_sync` 文件。本仓库提供经实测可用的旧版安装包，见下方「旧版米家 App 备份」。
-> 提取到的是 **32 字节（64 位 Hex）明文 LTMK**，可直接以 `encrypt_type=0` 配置网关。
+#### 方式一：从米家云端提取（✅ 强烈推荐，唯一已实测成功）
+本仓库提供 `tools/get_ltmk.py`，扫码登录你自己的米家账号后，从云端 `POST /share/askbluetoothkey` 直接取回该门锁的真实 LTMK。**这是最终成功开锁的方式。**
 
-- **查看 MMKV 缓存（已验证有效）**：
-  文件路径：`/data/data/com.xiaomi.smarthome/files/mmkv/bluetooth_token_sync`
-  在文件中搜索你的门锁 MAC（如 `04:CD:15:AA:BB:CC`），紧随其后的 64 位 Hex 字符串即为该锁的 Key。
-  - 文件格式：`[4B 数据长度][4B CRC32] + N 条定长 104B 记录`；每条记录为 `MAC + 分隔符 + MAC + "A@" + 64位Hex密钥`。可用任意十六进制编辑器或 `grep -a` 查找 MAC。
-  - 配套 `.crc` 文件首 4 字节为数据区的 CRC32（小端），可校验完整性。
-- **查看 SharedPreferences 缓存（新版米家，多数情况为空）**：
-  文件路径：`/data/data/com.xiaomi.smarthome/shared_prefs/ble_device_prop_cache.*.xml`
-  搜索门锁 MAC，在对应的 JSON 节点中即可看到 `key` 或 `encryptedLtmk` 字段。注意：新版米家门锁记录中这些字段常为空，仅 `encryptedToken` 有值（非 LTMK），此时请改用上面的旧版 App 方法。
+```bash
+# 1) 装依赖（仅需一次）
+pip install requests qrcode cryptography
+
+# 2) 扫码登录并按 MAC 精确取钥匙（生成二维码图片，手机扫码并在手机上点「确认登录」）
+python3 tools/get_ltmk.py --qr -s cn --mac "你的门锁MAC" --pin "你的开门PIN" \
+    --qr-file mi_login_qr.png --out ltmk.json
+
+# 3) 脚本会打印 ★ LTMK (hex) ——这就是明文 32 字节密钥
+#    把它以 encrypt_type=0 写入 ESP32 Web 后台「门锁」页即可
+```
+
+- `--pin` 填你的**开门数字 PIN**（米家 App 里开锁用的那个）。云端返回 `encrypt_type=1` 密文时，脚本用 `MD5(PIN)` + AES-CBC 自动解出明文；`encrypt_type=0` 时直接是明文。
+- 脚本内置 `--self-test`（纯离线自检）和 `--diag`（网络自检，不碰账号），可先跑这两个确认环境。
+- 首次登录会话缓存到 `~/.mi_ltmk_session.json`（等同云端登录态），下次免扫码；`--clear-cache` 可删除。
+- **重要**：`encrypt_type=1` 的 AES-CBC 无填充校验，**PIN 输错也会解出 32 字节但密钥是错的**。唯一判据是 BLE 登录握手成功（设备日志出现 `LOGIN SUCCESS / DEV_OK`）。若开锁被拒，先用 `--clear-cache` 重登并核对 PIN。
+- 输出的 `ltmk.json` 含最高权限凭据，用完请删除，切勿提交 git。
+
+> 为什么不用 `blt_get_beaconkey`？那个接口对多数门锁只返回全 `FF` 占位值，不是有效蓝牙密钥。旧版提取工具调错接口是历史上的常见坑。
+
+#### 方式二：从 Android 手机米家 App 本地数据提取（⚠️ 仅供参考，可能不是 LTMK）
+在已 Root 的安卓手机或安卓模拟器中，打开米家 App 并进入门锁插件开过一次锁后，数据会缓存在本地。**注意：这里的 64 位 Hex 可能是通用 BLE 凭证而非门锁 LTMK，实测在本项目 `loock.lock.v16` 上就是假值。若用它开锁返回 `DEV_FAIL`，请改用方式一。**
+
+> 版本要求：**必须使用旧版米家 App v11.4.603**（新版米家已不再生成 `bluetooth_token_sync`）。本仓库提供安装包，见下方「旧版米家 App 备份」。
+
+- **MMKV 缓存**：`/data/data/com.xiaomi.smarthome/files/mmkv/bluetooth_token_sync`，搜门锁 MAC，其后的 64 位 Hex 是候选值。格式：`[4B 长度][4B CRC32] + N 条 104B 记录`，每条 `MAC + 分隔符 + MAC + "A@" + 64Hex`；配套 `.crc` 文件首 4 字节小端为数据区 CRC32。
+- **SharedPreferences 缓存**：`/data/data/com.xiaomi.smarthome/shared_prefs/ble_device_prop_cache.*.xml`，门锁节点的 `encryptedLtmk`/`pincode`/`encryptedToken` 字段。多数情况为空；`ltmkEncryptType=1` 仅表示需 PIN 解密，但缺密文时无法解。
 
 #### 旧版米家 App 备份（v11.4.603）
 - **下载**：[GitHub Release 页面](https://github.com/fpxmouse/loock_lock_esp32/releases/tag/apps-mihome-11.4.603) ｜ [APK 直链](https://github.com/fpxmouse/loock_lock_esp32/releases/download/apps-mihome-11.4.603/com.xiaomi.smarthome_11.4.603-11041603_minAPI24.arm64-v8a._apkmirror.apk)
@@ -101,11 +120,6 @@ python3 token_extractor.py
 - 输入小米账号和密码登录后，找到门锁条目。
 - 注意：门锁在基础设备列表中通常显示 12 字节的通用 `TOKEN`；若工具支持拉取 BLE BeaconKey/SecureKey 接口（`https://api.io.mi.com/app/v2/device/blt_get_beaconkey`，入参为门锁的 `did`），则返回的 `key` 字段即为 64 位 Hex。
 
-#### 方式三：米家 App 下拉刷新抓包
-使用 Charles / Fiddler / Mitmproxy 对手机米家 App 抓包：
-- 下拉刷新设备列表，拦截 `POST https://api.io.mi.com/app/v2/home/device_list` 或 `POST https://api.io.mi.com/app/v2/device/blt_get_beaconkey`。
-- 响应 JSON 的门锁对象 `extra` 中即包含 64 位 `key`。
-
 ### 3. 云端密文与明文派生关系
 从云端或本地抓取到的 64 位 Hex 通常根据 `encrypt_type` 分为两种形态：
 - **加密类型 0（明文 LTMK）**：直接为真实 32 字节通信密钥。
@@ -116,6 +130,19 @@ python3 token_extractor.py
 
 > 🛡️ **安全保证**：在 ESP32 Web 后台（`http://<ESP32_IP>/`）的“门锁”选项卡中，选择类型 1 并输入 PIN 码与云端密文后，ESP32 仅在内存中临时计算出明文 LTMK 保存至 Flash，**PIN 码会被立即擦除清零，绝不存入 Flash**。
 
+### 4. 踩坑记录（2026-12 实机排障总结）
+
+按键门锁 `loock.lock.v16`（Lockin Smart Lock SV40，`04:CD:15:AA:BB:CC`）从"PIN 版固件从未能开锁"到成功，逐层排除了以下问题。这些坑对同型号锁有参考价值：
+
+| # | 现象 | 根因 | 解决 |
+|---|---|---|---|
+| 1 | 每次同步状态就崩溃重启，日志 `A stack overflow in task nimble_host` | ECDH/HKDF 计算时 `nimble_host` 任务栈仅 4096 字节溢出 | `sdkconfig.defaults` 提高 `CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=8192` |
+| 2 | 状态读完后仍崩溃重启，日志 `A stack overflow in task disc_post` | 关闭 BLE 后 `disconnect_post_op_task` 里 `ensure_ecdh_key_ready()` 预生成密钥栈不足（2048 字节） | `miot_ble.c` 把 `disc_post` 任务栈提高到 8192 |
+| 3 | 认证稳定返回 `DEV_FAIL`（`22 00 00 00`），换 PIN/换加密类型都无效 | **写入的 LTMK 是假密钥**：本地 `bluetooth_token_sync` 的 64Hex 是米家通用 BLE 凭证，不是门锁 LTMK | 改用 `tools/get_ltmk.py` 从云端 `askbluetoothkey` 取真 LTMK，以 `encrypt_type=0` 写入 → 立即 `LOGIN SUCCESS / DEV_OK` |
+| 4 | 一度怀疑米家网关抢占门锁 BLE | 实测删除网关门锁后 ESP32 仍能 `GAP CONNECT status=0` 连上门锁，假设被推翻 | 排除 BLE 占用，聚焦认证令牌本身 |
+
+**关键结论**：固件的 SecurityChip 加密实现（CRC32 / ECDH / HKDF / AES-CCM）与开源原作者版本逐字节一致，用本地真实握手数据离线复现也完全吻合。**问题从来不在代码，而在喂给它的密钥来源。** 排查时请先用方式一确认密钥，再看日志按上表对号入座。
+
 ---
 
 ## 局域网 HTTP 接口
@@ -124,6 +151,7 @@ python3 token_extractor.py
 |---|---|---|---|
 | `/` | `GET` | 选项卡式 Web 管理与 OTA 上传界面 | 浏览器直接打开 `http://<ESP32_IP>/` |
 | `/unlock` | `POST` | 触发开锁，**必须带 6 位 PIN**（JSON `{"pin":"123456"}`） | `curl -X POST http://<ESP32_IP>/unlock -H 'Content-Type: application/json' -d '{"pin":"<你的PIN>"}'` |
+| `/otp` | `GET` / `POST` | 生成临时访客口令，**必须带 6 位 PIN**（POST JSON `{"pin":"..."}` 或 query `?pin=`）。 Web 后台不再自动显示口令，须点「查看口令」并输入 PIN | `curl -X POST http://<ESP32_IP>/otp -H 'Content-Type: application/json' -d '{"pin":"<你的PIN>"}'` |
 | `/config/pin` | `POST` | 设置 6 位开锁 PIN（不可为 123456），同时清零错误计数与锁定 | JSON `{"pin":"583920"}` |
 | `/config/pin_policy` | `POST` | 配置错误锁定阈值、时长与禁用期 OTA 开关（持久化） | JSON `{"lock_fail_n":5,"lock_sec":60,"ban_fail_n":10,"ban_days":3,"ban_allow_ota":1}`（`ban_allow_ota` 省略时按 `1` 处理） |
 | `/reboot` | `POST` | 重启 ESP32 设备 | `curl -X POST http://<ESP32_IP>/reboot` |
