@@ -1,0 +1,37 @@
+# 门锁控制面板 —— 加到 HA 概览（Lovelace）的「Home」视图
+#
+# 用法：设置 → 仪表盘 → 概览 → 右上角「⋮」→ 编辑 → 添加卡片 →
+#       切到 YAML 模式，把下面整段粘贴进去。
+# 依赖：ha/scripts.yaml 里的两个脚本已加入 HA（script.lock_unlock_with_pin /
+#       script.lock_refresh_status），且 MQTT Discovery 已生成 lu_ke_sv40_* 实体。
+# 若你改过实体名或 MQTT Topic，按实际情况替换下面的 entity / service。
+
+type: vertical-stack
+title: 🚪 门锁控制（鹿客 SV40）
+cards:
+  - type: entities
+    title: 门锁状态
+    show_header_toggle: false
+    entities:
+      - entity: binary_sensor.lu_ke_sv40_men_zhuang_tai
+        name: 门状态
+      - entity: binary_sensor.lu_ke_sv40_lu_ke_sv40_zhuang_tai
+        name: 门锁状态
+      - entity: sensor.lu_ke_sv40_men_suo_dian_liang
+        name: 电池电量
+      - entity: switch.lu_ke_sv40_dian_zi_fan_suo
+        name: 电子反锁
+      - entity: switch.lu_ke_sv40_men_nei_tong_suo
+        name: 门内童锁
+  - type: buttons
+    buttons:
+      - label: 🔓 开锁（输入 PIN）
+        tap_action:
+          action: call-service
+          service: script.lock_unlock_with_pin
+          confirmation:
+            text: 将弹出 PIN 输入框，由门锁本地校验后开锁。继续？
+      - label: 🔄 同步状态
+        tap_action:
+          action: call-service
+          service: script.lock_refresh_status
